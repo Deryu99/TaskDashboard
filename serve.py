@@ -1028,6 +1028,15 @@ def md_title_text(source: str) -> str:
     o = (cfg.get("materials") or {}).get(source) if isinstance(cfg.get("materials"), dict) else None
     if isinstance(o, dict) and o.get("title"):
         return o["title"]
+    if cur().type == "course":
+        for i, t in enumerate(cfg.get("topics") or [], 1):
+            if isinstance(t, dict):
+                tid = str(t.get("id") or i)
+                title = t.get("title") or f"Topic {i}"
+                if t.get("exercises") == source:
+                    return f"Topic {tid}: {title} (Practice)"
+                if source in (t.get("notes") or []):
+                    return f"Topic {tid}: {title}"
     return classify_material(Path(source))[2] if source.lower().endswith(".pdf") else Path(source).name
 
 

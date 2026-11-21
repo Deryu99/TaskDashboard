@@ -77,13 +77,62 @@ function protectMath(text) {
   return { out, store };
 }
 function restoreMath(html, store) {
-  return html.replace(/MATHPH(\d+)END/g, (_, i) => {
+  let res = html.replace(/MATHPH(\d+)END/g, (_, i) => {
     const s = store[+i];
     if (!s) return "";
     if (!window.katex) return esc(s.src);
-    try { return katex.renderToString(s.tex, { displayMode: s.display, throwOnError: false }); }
-    catch (e) { return esc(s.src); }
+    try {
+      const rendered = katex.renderToString(s.tex, { displayMode: s.display, throwOnError: false });
+      if (s.display) {
+        return `<div class="katex-display-wrap" data-tex="${esc(s.tex)}">${rendered}<button type="button" class="copy-formula-btn" title="Copy LaTeX formula" aria-label="Copy formula">Copy</button></div>`;
+      }
+      return `<span class="katex-inline-wrap" data-tex="${esc(s.tex)}" title="LaTeX: ${esc(s.tex)}">${rendered}</span>`;
+    } catch (e) {
+      return esc(s.src);
+    }
   });
+  return res.replace(/<p>\s*(<div class="katex-display-wrap"[\s\S]*?<\/div>)\s*<\/p>/g, "$1");
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".copy-formula-btn");
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const wrap = btn.closest(".katex-display-wrap");
+  const tex = wrap ? wrap.getAttribute("data-tex") : "";
+  if (!tex) return;
+
+  const onCopied = () => {
+    const old = btn.textContent;
+    btn.textContent = "✓ Copied!";
+    btn.classList.add("copied");
+    setTimeout(() => {
+      btn.textContent = old;
+      btn.classList.remove("copied");
+    }, 1500);
+  };
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(tex).then(onCopied).catch(() => fallbackCopy(tex, onCopied));
+  } else {
+    fallbackCopy(tex, onCopied);
+  }
+});
+
+function fallbackCopy(text, cb) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    document.execCommand("copy");
+    if (cb) cb();
+  } catch (err) {}
+  document.body.removeChild(ta);
 }
 
 function renderMarkdown(text, basePath) {
@@ -767,6 +816,88 @@ function relatedFor(ex, topic) {
 }
 const relatedList = (items) => `<ul>${items.map((r) => `<li><a href="${relatedHref(r)}">${esc(r.label)}</a><span class="kind">${relatedKind(r)}</span>${r.exists === false ? missing(r) : ""}</li>`).join("")}</ul>`;
 
+function parseMultipleChoice(taskText) {
+  if (!taskText) return null;
+  const lines = taskText.trim().split("\n");
+  let listStart = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i].trim();
+    if (!l) continue;
+    if (/^[-*]\s+/.test(l) || /^[A-D]\.\s+/.test(l) || /^\([a-dA-D]\)\s+/.test(l)) {
+      listStart = i;
+    } else {
+      break;
+    }
+  }
+  if (listStart === -1) return null;
+
+  const promptLines = lines.slice(0, listStart);
+  const optionLines = lines.slice(listStart);
+  const options = [];
+  let cur = null;
+  for (const line of optionLines) {
+    const m = line.match(/^[-*]\s+(.*)$/) || line.match(/^([A-D]\.|\([a-dA-D]\))\s+(.*)$/);
+    if (m) {
+      if (cur) options.push(cur);
+      cur = m[m.length - 1];
+    } else if (cur && line.trim()) {
+      cur += "\n" + line;
+    }
+  }
+  if (cur) options.push(cur);
+  if (options.length < 2) return null;
+
+  return {
+    prompt: promptLines.join("\n").trim(),
+    options: options.map((o) => o.trim())
+  };
+}
+
+function findCorrectOption(options, solutionSections) {
+  if (!options || !options.length || !solutionSections || !solutionSections.length) return -1;
+  const solText = solutionSections.map((s) => s.md || "").join("\n");
+  const ansMatch = solText.match(/\*\*Answer:\*\*\s*([^\n]+)/i) || solText.match(/Answer:\s*([^\n]+)/i);
+  const ansLine = ansMatch ? ansMatch[1].trim() : solText;
+
+  const normalize = (t) => t.toLowerCase().replace(/\$+/g, "").replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
+  const normAns = normalize(ansLine);
+
+  for (let i = 0; i < options.length; i++) {
+    const letter = String.fromCharCode(65 + i).toLowerCase();
+    const optPrefixMatch = options[i].match(/^[-*]?\s*(\([a-zA-Z]\)|[a-zA-Z]\.)\s*(.*)$/);
+    const letterToCheck = optPrefixMatch ? optPrefixMatch[1].replace(/[().]/g, "").trim().toLowerCase() : letter;
+    if (new RegExp(`(\\boption\\s+|\\bpart\\s*\\(?|\\()${letterToCheck}(\\)|\\b|\\.)`, "i").test(ansLine)) {
+      return i;
+    }
+  }
+
+  for (let i = 0; i < options.length; i++) {
+    const cleanOpt = normalize(options[i].replace(/^[-*]?\s*(\([a-zA-Z]\)|[a-zA-Z]\.)\s*/, ""));
+    if (cleanOpt.length > 5) {
+      if (normAns.includes(cleanOpt) || cleanOpt.includes(normAns)) {
+        return i;
+      }
+    }
+  }
+
+  let bestIdx = -1, bestScore = 0;
+  for (let i = 0; i < options.length; i++) {
+    const cleanOpt = normalize(options[i].replace(/^[-*]?\s*(\([a-zA-Z]\)|[a-zA-Z]\.)\s*/, ""));
+    const words = cleanOpt.split(" ").filter((w) => w.length > 3);
+    if (!words.length) continue;
+    let matches = 0;
+    for (const w of words) {
+      if (normAns.includes(w)) matches++;
+    }
+    const score = matches / words.length;
+    if (score > bestScore && score >= 0.4) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 async function viewPractice(rest, q) {
   const c = await api("course");
   const solved = loadSolved();
@@ -813,8 +944,9 @@ async function viewPractice(rest, q) {
       ${list.length ? `<select id="exSel" aria-label="Exercise">${list.map((e) => `<option value="${esc(e.num)}" ${ex && e.num === ex.num ? "selected" : ""}>${solved.has(exKey(topic.id, e.num)) ? "✓ " : ""}${esc(e.num)}</option>`).join("")}</select>` : ""}
     </div>`;
   const topicLine = `<div class="topic-line"><a href="#/?t=${enc(topic.id)}"><span class="tchip">${esc(topic.id)}</span>${esc(topic.title)}</a><span class="sp"></span>
-      ${list.length ? `<span>${solvedIn(topic, solved)} of ${list.length} solved</span>` : ""}</div>`;
-  const shell = (inner) => `<div class="practice ${railHidden ? "rail-hidden" : ""}">${rail}<section class="sheet ${tc}" aria-labelledby="exTitle">${mobilePick}${topicLine}${inner}</section></div>`;
+      ${list.length ? `<span>${solvedIn(topic, solved)} of ${list.length} solved</span>` : ""}
+      ${MOD.notes ? notesToggle() : ""}</div>`;
+  const shell = (inner) => `<div class="practice ${railHidden ? "rail-hidden" : ""} ${notesHidden() ? "notes-hidden" : ""}">${rail}<section class="sheet ${tc}" aria-labelledby="exTitle">${mobilePick}${topicLine}${inner}</section>${MOD.notes ? notesAside() : ""}</div>`;
 
   if (!ex) {
     const why = !topic.exercises ? `This topic has no exercise file yet. Add <code>"exercises": "exercises/&lt;file&gt;.md"</code> to the topic in <code>course.json</code>.`
@@ -842,10 +974,15 @@ async function viewPractice(rest, q) {
   ].filter(Boolean).join("");
   const base = data.path;
 
+  const mc = parseMultipleChoice(ex.task);
+  const mcKey = `taskdashboard:mc:${MOD.id}:${topic.id}:${ex.num}`;
+  let selectedOption = loadPref(mcKey, null);
+  const correctIdx = mc ? findCorrectOption(mc.options, after) : -1;
+
   $app.innerHTML = shell(`
     <div class="ex-head"><h1 id="exTitle"><span class="exnum">${esc(ex.num)}</span>${esc(ex.title)}</h1></div>
     <div class="ex-meta">${meta}${solved.has(key) ? '<span class="solved-mark">✓ Solved</span>' : ""}</div>
-    <div class="task md">${renderMarkdown(ex.task, base)}</div>
+    <div id="taskArea"></div>
     ${related.length ? `<section class="related" aria-labelledby="relTitle"><h2 id="relTitle">Stuck? Look here before the hints</h2>${relatedList(related)}</section>` : ""}
     <div id="revealed" aria-live="polite"></div>
     <div class="actions" id="actions"></div>`);
@@ -858,6 +995,79 @@ async function viewPractice(rest, q) {
   function draw(freshFrom = Infinity) {
     const isSolved = loadSolved().has(key);
     const minutes = Math.max(1, Math.round((Date.now() - started) / 60000));
+
+    const taskArea = document.getElementById("taskArea");
+    if (taskArea) {
+      if (mc) {
+        taskArea.innerHTML = `
+          <div class="task-card">
+            <div class="task-prompt md">${renderMarkdown(mc.prompt, base)}</div>
+            <div class="mc-section">
+              <div class="mc-heading">
+                <span class="mc-instruction">Select the correct answer:</span>
+                ${selectedOption !== null && !solutionShown ? `<button type="button" class="btn quiet small" id="clearMcChoice">Clear choice</button>` : ""}
+              </div>
+              <div class="mc-options" role="radiogroup" aria-label="Multiple choice options">
+                ${mc.options.map((opt, i) => {
+                  const letter = String.fromCharCode(65 + i);
+                  const isSel = selectedOption === i;
+                  let optCls = "mc-option";
+                  let statusBadge = "";
+                  if (isSel) optCls += " is-selected";
+                  if (solutionShown && correctIdx !== -1) {
+                    if (i === correctIdx) {
+                      optCls += " is-correct";
+                      statusBadge = `<span class="mc-opt-status correct">✓ Correct</span>`;
+                    } else if (isSel) {
+                      optCls += " is-wrong";
+                      statusBadge = `<span class="mc-opt-status wrong">✗ Your choice</span>`;
+                    }
+                  }
+                  return `
+                    <div class="${optCls}" data-idx="${i}" role="radio" aria-checked="${isSel}" tabindex="0">
+                      <span class="mc-badge">${letter}</span>
+                      <div class="mc-opt-content md">${renderMarkdown(opt, base)}</div>
+                      ${statusBadge}
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+              ${solutionShown && correctIdx !== -1 ? `
+                <div class="mc-eval-banner ${selectedOption === correctIdx ? "eval-success" : selectedOption !== null ? "eval-error" : "eval-info"}">
+                  ${selectedOption === correctIdx
+                    ? `🎉 <b>Correct!</b> Option ${String.fromCharCode(65 + correctIdx)} is the right answer.`
+                    : selectedOption !== null
+                      ? `❌ <b>Not quite.</b> You chose option ${String.fromCharCode(65 + selectedOption)}, but option ${String.fromCharCode(65 + correctIdx)} is correct.`
+                      : `ℹ️ <b>Answer:</b> Option ${String.fromCharCode(65 + correctIdx)} is the correct answer.`}
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        `;
+        taskArea.querySelectorAll(".mc-option").forEach((el) => {
+          el.addEventListener("click", () => {
+            const idx = parseInt(el.dataset.idx, 10);
+            selectedOption = idx;
+            savePref(mcKey, idx);
+            draw();
+          });
+          el.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              el.click();
+            }
+          });
+        });
+        document.getElementById("clearMcChoice")?.addEventListener("click", () => {
+          selectedOption = null;
+          savePref(mcKey, null);
+          draw();
+        });
+      } else {
+        taskArea.innerHTML = `<div class="task-card"><div class="task md">${renderMarkdown(ex.task, base)}</div></div>`;
+      }
+    }
+
     let html = hints.slice(0, shown).map((s, i) => block(s, i >= freshFrom)).join("");
     if (pausing) html += `<div class="pause reveal-in" tabindex="-1" id="pause"><h2>Before you look at the solution</h2>
       <p>You have been on this exercise for about ${minutes} minute${minutes === 1 ? "" : "s"}. Seeing the solution now teaches far less than one more honest try.</p>
@@ -913,6 +1123,10 @@ async function viewPractice(rest, q) {
   }
   draw();
   wireRail(topic);
+  if (MOD.notes && data.path) {
+    wireNotesToggle();
+    notesPanel(data.path, `Topic ${topic.id}: ${topic.title}`);
+  }
   if (!q.r) window.scrollTo(0, 0);
 }
 
@@ -944,7 +1158,9 @@ const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="
 function wireNotesToggle() {
   const b = document.getElementById("notesToggle");
   b?.addEventListener("click", () => {
-    const v = document.getElementById("viewer"), hidden = !v.classList.contains("notes-hidden");
+    const v = document.getElementById("viewer") || document.querySelector(".practice");
+    if (!v) return;
+    const hidden = !v.classList.contains("notes-hidden");
     v.classList.toggle("notes-hidden", hidden); savePref(notesHiddenKey(), hidden);
     b.textContent = hidden ? "Show notes" : "Hide notes"; b.setAttribute("aria-expanded", String(!hidden));
     if (!hidden) document.getElementById("noteText")?.focus();
@@ -961,7 +1177,7 @@ async function notesPanel(path, title) {
   const fileName = note.file.split(/[\\/]/).pop();
   el.innerHTML = `<div class="row" style="gap:8px"><h2 id="notesTitle">Notes on ${esc(title)}</h2><span class="sp"></span>
       <button class="btn quiet" id="notePreview" aria-pressed="false">Preview</button></div>
-    <p class="where">Saved to ${note.vault ? `your Obsidian vault “${esc(note.vault)}”` : "the notes folder"} as <b>${esc(fileName)}</b>.${note.obsidian ? ` <a href="${esc(note.obsidian)}">Open in Obsidian</a>` : ""}</p>
+    <p class="where">Saved in Obsidian (${note.vault ? `vault “${esc(note.vault)}”` : ""}) as <b>${esc(fileName)}</b>.${note.obsidian ? ` <a href="${esc(note.obsidian)}">Open in Obsidian</a>` : ""}</p>
     <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write what you want to remember: key ideas, page numbers, questions for the tutorial…" spellcheck="true">${esc(note.text)}</textarea>
     <div class="preview md" id="notePrev" hidden></div>
     <p class="status" id="noteStatus" role="status" aria-live="polite">${note.exists ? `Saved ${ago(note.mtime)}` : "Nothing saved yet. Notes save as you type."}</p>`;
