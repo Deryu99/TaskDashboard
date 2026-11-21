@@ -10,7 +10,11 @@ Then open <http://127.0.0.1:8765>. Python 3.9+ standard library only, nothing to
 
 ## Choosing the project
 
-`config.json` sets the default project:
+`config.json` sets the default project. It is local and not tracked by git; start from the example:
+
+```bash
+cp config.example.json config.json
+```
 
 ```json
 { "root": "~/Projects/YourProject", "port": 8765 }
@@ -30,5 +34,5 @@ python3 serve.py --root ~/Projects/SomeOtherProject --port 8766
 | File | What |
 |---|---|
 | `serve.py` | HTTP server and JSON API (`/api/overview`, `docs`, `tree`, `file`, `search`, `datasets`, `pairs`, `pair`, `runs`, `run_pairs`, `pairing`) |
-| `config.json` | Default project folder and port |
+| `config.example.json` | Template for the local `config.json` (default project folder and port; not tracked) |
 | `static/index.html`, `app.js`, `style.css` | Single-page front end (vanilla JS, hash routing, light and dark mode) |
