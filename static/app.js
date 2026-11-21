@@ -1,7 +1,12 @@
-/* TaskDashboard – local project site. Vanilla JS, hash routing. */
+/* TaskDashboard – local site for projects and uni courses. Vanilla JS.
+   Each module lives under its own path (/pits/, /ml1/); inside it, views use hash routing (#/docs/...).
+   API and raw links are relative ("api/...", "raw/..."), so they always hit the current module. */
 "use strict";
 
 const $app = document.getElementById("app");
+const MID = decodeURIComponent(location.pathname.split("/")[1] || "");
+let MODULES = [];   // from /api/modules
+let MOD = null;     // the current module ({id, name, type, ...}); null on the start page
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString("en-US"));
 const pct = (x, d = 1) => (x == null ? "–" : (x * 100).toFixed(d) + " %");
@@ -14,10 +19,10 @@ async function api(name, params = {}, { fresh = false } = {}) {
   const qs = new URLSearchParams(params).toString();
   const key = name + "?" + qs;
   if (!fresh && cache[key]) return cache[key];
-  const r = await fetch("/api/" + key);
+  const r = await fetch("api/" + key);
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
-  if (["docs", "overview", "runs", "pairing", "datasets"].includes(name)) cache[key] = j;
+  if (["docs", "overview", "runs", "pairing", "datasets", "course"].includes(name)) cache[key] = j;
   return j;
 }
 
@@ -58,9 +63,34 @@ function mdLinkTarget(href, base) {
   return { path, anchor };
 }
 
+/* Math ($…$, $$…$$, \(…\), \[…\]) for course notes. The formulas are swapped for placeholders before
+   Markdown parsing, so marked cannot turn "_" into italics or eat backslashes, then rendered with KaTeX. */
+const MATH_RX = /(```[\s\S]*?```|`[^`\n]+`)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<![\\$\w])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\w$])/g;
+function protectMath(text) {
+  const store = [];
+  const out = text.replace(MATH_RX, (m, code, dbl, brk, par, single) => {
+    if (code) return code;
+    const display = dbl != null || brk != null;
+    store.push({ tex: dbl ?? brk ?? par ?? single, display, src: m });
+    return `MATHPH${store.length - 1}END`;
+  });
+  return { out, store };
+}
+function restoreMath(html, store) {
+  return html.replace(/MATHPH(\d+)END/g, (_, i) => {
+    const s = store[+i];
+    if (!s) return "";
+    if (!window.katex) return esc(s.src);
+    try { return katex.renderToString(s.tex, { displayMode: s.display, throwOnError: false }); }
+    catch (e) { return esc(s.src); }
+  });
+}
+
 function renderMarkdown(text, basePath) {
   if (!window.marked) return `<pre>${esc(text)}</pre>`;
-  const html = marked.parse(text, { gfm: true });
+  const math = MOD && MOD.type === "course";
+  const { out, store } = math ? protectMath(text) : { out: text, store: [] };
+  const html = math ? restoreMath(marked.parse(out, { gfm: true }), store) : marked.parse(text, { gfm: true });
   const div = document.createElement("div");
   div.innerHTML = html;
   div.querySelectorAll("a[href]").forEach((a) => {
@@ -73,12 +103,13 @@ function renderMarkdown(text, basePath) {
     const hasExt = /\.[a-z0-9]+$/i.test(t.path.split("/").pop());
     a.setAttribute("href", isMd ? `#/docs/${t.path}${t.anchor ? "?a=" + enc(t.anchor) : ""}` : `#/files/${t.path}`);
     if (!hasExt) a.setAttribute("href", `#/files/${t.path.replace(/\/$/, "")}`);
+    if (math && /\.pdf$/i.test(t.path)) a.setAttribute("href", `#/materials/${t.path}${/^page=\d+$/.test(t.anchor || "") ? "?" + t.anchor : ""}`);
   });
   div.querySelectorAll("img[src]").forEach((img) => {
     const src = img.getAttribute("src");
     if (/^(https?:|data:)/.test(src)) return;
     const t = mdLinkTarget(src, basePath);
-    if (t) img.src = "/raw/" + t.path;
+    if (t) img.src = "raw/" + t.path;
   });
   div.querySelectorAll("h1,h2,h3,h4").forEach((h) => {
     h.id = h.textContent.trim().toLowerCase().replace(/[^\w\- ]+/g, "").replace(/\s+/g, "-");
@@ -174,27 +205,83 @@ function parseHash() {
 function setNav(section) {
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === (section === "pair" ? "data" : section)));
 }
+
+/* Views and menu per module type. Add a new type here (and in serve.py MODULE_TYPES). */
+const TYPES = {
+  project: {
+    nav: [["", "Overview"], ["docs", "Docs"], ["data", "Data"], ["experiments", "Experiments"], ["pairing", "Pairing"], ["files", "Files"]],
+    views: () => ({ "": viewOverview, docs: viewDocs, files: viewFiles, data: viewData, pair: viewPair,
+      experiments: viewExperiments, pairing: viewPairing, search: viewSearch }),
+    search: "Search docs…",
+  },
+  course: {
+    nav: [["", "Study plan"], ["practice", "Practice"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"]],
+    views: () => ({ "": viewCourse, practice: viewPractice, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch }),
+    search: "Search notes…",
+  },
+};
+
 let REPO_PREFIX = "";
-async function route() {
-  const { section, rest, q } = parseHash();
-  if (!route.init) {
-    route.init = true;
+async function init() {
+  try { MODULES = (await (await fetch("/api/modules")).json()).modules || []; } catch (e) { MODULES = []; }
+  MOD = MODULES.find((m) => m.id === MID) || null;
+  if (!MOD && location.hash.length > 2 && MODULES.length) {  // old bookmark like /#/docs/x: open it in the first module
+    location.replace(`/${MODULES[0].id}/${location.hash}`); return;
+  }
+  const sel = document.getElementById("modSel");
+  if (MODULES.length) {
+    sel.innerHTML = `<option value="">All modules</option>` + MODULES.map((m) => `<option value="${esc(m.id)}" ${MOD && m.id === MOD.id ? "selected" : ""}>${esc(m.name)}</option>`).join("");
+    sel.hidden = false;
+    sel.onchange = () => (location.href = sel.value ? `/${sel.value}/` : "/");
+  }
+  if (!MOD) {
+    document.getElementById("gsearch").hidden = true;
+    return viewHub();
+  }
+  const T = TYPES[MOD.type] || TYPES.project;
+  document.getElementById("nav").innerHTML = T.nav.map(([r, l]) => `<a href="#/${r}" data-r="${r}">${l}</a>`).join("");
+  document.getElementById("gq").placeholder = T.search;
+  document.getElementById("brandName").textContent = MOD.name;
+  document.title = MOD.name + " – TaskDashboard";
+  if (MOD.type === "project") {
     try {
       const o = await api("overview");
       REPO_PREFIX = o.repo ? o.repo + "/" : "";
-      document.title = o.project + " · TaskDashboard";
-      document.getElementById("brandName").textContent = o.project;
+      document.title = o.project + " – TaskDashboard";
     } catch (e) { /* keep defaults */ }
   }
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+async function route() {
+  const { section, rest, q } = parseHash();
   setNav(section);
   document.getElementById("nav").classList.remove("open");
-  const view = { "": viewOverview, docs: viewDocs, files: viewFiles, data: viewData, pair: viewPair,
-    experiments: viewExperiments, pairing: viewPairing, search: viewSearch }[section] || viewOverview;
+  document.getElementById("menuBtn").setAttribute("aria-expanded", "false");
+  const views = (TYPES[MOD.type] || TYPES.project).views();
+  const view = views[section] || views[""];
   try { await view(rest, q); }
   catch (e) { $app.innerHTML = `<div class="page"><div class="card"><h3>Something went wrong</h3><p class="muted">${esc(e.message)}</p></div></div>`; console.error(e); }
 }
-window.addEventListener("hashchange", route);
-document.getElementById("menuBtn").onclick = () => document.getElementById("nav").classList.toggle("open");
+
+/* ---------- Start page: all modules ---------- */
+function viewHub() {
+  const item = (m) => {
+    const p = m.progress;
+    const status = p && p.total ? `${p.done} of ${p.total} topics done${p.active ? `, ${p.active} in progress` : ""}` : "";
+    return `<a class="card modcard" href="/${enc(m.id)}/"><div class="name">${esc(m.name)}</div>
+      <div>${esc(m.title && m.title !== m.name ? m.title : "")}</div>
+      <p class="muted" style="margin:6px 0 0">${esc(m.description || m.subtitle || "")}</p>
+      ${status ? `<p class="small" style="margin:10px 0 0">${status}</p>` : ""}
+      ${m.error ? `<p class="no small" style="margin:8px 0 0">${esc(m.error)}</p>` : ""}</a>`;
+  };
+  const groups = [["course", "Courses"], ["project", "Projects"]].map(([t, l]) => [l, MODULES.filter((m) => m.type === t)]).filter(([, l]) => l.length);
+  document.title = "TaskDashboard";
+  $app.innerHTML = `<div class="page"><h1>Your courses and projects</h1><p class="lead">Pick one to open it. To add a subject, add a module to <code>config.json</code> and restart the server.</p>
+    ${groups.map(([l, list]) => `<h2>${l}</h2><div class="modules">${list.map(item).join("")}</div>`).join("") || '<p class="empty">No modules are configured. Copy config.example.json to config.json and list your folders there.</p>'}</div>`;
+}
+document.getElementById("menuBtn").onclick = (e) => { const open = document.getElementById("nav").classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", String(open)); };
 document.getElementById("gsearch").onsubmit = (e) => { e.preventDefault(); const v = document.getElementById("gq").value.trim(); if (v) location.hash = `#/search?q=${enc(v)}`; };
 document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) { e.preventDefault(); document.getElementById("gq").focus(); }
@@ -236,7 +323,8 @@ function groupDocs(docs) {
   for (const d of docs) {
     const parts = d.path.split("/");
     let g;
-    if (parts.length === 1) g = "Project root";
+    if (MOD.type === "course") g = parts.length === 1 ? "Course folder" : parts.slice(0, -1).join(" / ");
+    else if (parts.length === 1) g = "Project root";
     else if (parts[1] === "docs") g = parts.length > 3 ? "docs / " + parts[2] : "docs";
     else g = parts.slice(1, -1).join(" / ") || parts[0];
     (groups[g] = groups[g] || []).push(d);
@@ -248,8 +336,23 @@ function groupDocs(docs) {
   });
 }
 
+/* Exercise files hold hints and solutions: in a course they only open on the practice page,
+   where the solution stays hidden until "Show solution" is clicked. */
+async function toPractice(path) {
+  if (MOD.type !== "course" || !/^exercises\/.+\.md$/.test(path || "")) return false;
+  const c = await api("course");
+  const t = c.topics.find((x) => x.exercises && x.exercises.path === path);
+  location.replace(t ? `#/practice/${enc(t.id)}` : "#/practice");
+  return true;
+}
+
 async function viewDocs(path, q) {
-  const { docs } = await api("docs");
+  if (await toPractice(path)) return;
+  const docs = (await api("docs")).docs.filter((d) => MOD.type !== "course" || !d.path.startsWith("exercises/"));
+  if (!docs.length) {
+    $app.innerHTML = `<div class="page"><h1>${MOD.type === "course" ? "Notes" : "Docs"}</h1><div class="empty">No Markdown files yet. Add <span class="mono">.md</span> files to the module folder${MOD.type === "course" ? " (for example <span class=\"mono\">notes/</span>)" : ""}.</div></div>`;
+    return;
+  }
   if (!path) {
     const readme = docs.find((d) => /(^|\/)docs\/README\.md$/.test(d.path)) || docs.find((d) => d.path.endsWith("README.md")) || docs[0];
     location.replace("#/docs/" + readme.path); return;
@@ -260,8 +363,8 @@ async function viewDocs(path, q) {
       .map((d) => `<a href="#/docs/${d.path}" class="${d.path === path ? "on" : ""}" title="${esc(d.path)}">${esc(d.title)}</a>`).join("")).join("");
   const crumbs = path.split("/").map((p, i, arr) => i === arr.length - 1 ? `<span>${esc(p)}</span>` : `<a href="#/files/${arr.slice(0, i + 1).join("/")}">${esc(p)}</a>`).join(" / ");
   const body = renderMarkdown(f.text || "", path);
-  $app.innerHTML = `<div class="split"><aside class="side"><input type="search" id="docFilter" placeholder="Filter docs…" style="width:100%;margin-bottom:8px"><div class="tree" id="docTree">${side}</div></aside>
-    <section class="content"><div class="doc-head"><span class="crumbs">${crumbs}</span><span>updated ${ago(f.mtime)} · <a href="/raw/${path}" target="_blank">raw</a></span></div>
+  $app.innerHTML = `<div class="split"><aside class="side"><input type="search" id="docFilter" placeholder="Filter docs…" aria-label="Filter docs" style="width:100%;margin-bottom:8px"><div class="tree" id="docTree">${side}</div></aside>
+    <section class="content"><div class="doc-head"><span class="crumbs">${crumbs}</span><span class="row" style="gap:14px"><span>Updated ${ago(f.mtime)}</span><a href="raw/${path}" target="_blank" rel="noopener">Raw file</a></span></div>
     <article class="md" id="md">${body}</article></section><nav class="toc" id="toc"></nav></div>`;
   const md = document.getElementById("md");
   wireAnchors(md);
@@ -305,7 +408,7 @@ async function viewSearch(_, q) {
     <div class="tabs"><a href="#/search?q=${enc(term)}" class="${scope !== "all" ? "on" : ""}">Docs (Markdown)</a><a href="#/search?q=${enc(term)}&scope=all" class="${scope === "all" ? "on" : ""}">All text files (code, CSV, XML)</a></div>
     <p class="muted">${results.length} file${results.length === 1 ? "" : "s"}${results.length >= 80 ? " (first 80)" : ""}</p>
     ${results.map((r) => {
-      const link = r.path.endsWith(".md") ? `#/docs/${r.path}?hl=${enc(term)}` : `#/files/${r.path}`;
+      const link = r.practice ? `#/practice/${enc(r.practice.topic)}/${enc(r.practice.num)}` : r.path.endsWith(".md") ? `#/docs/${r.path}?hl=${enc(term)}` : `#/files/${r.path}`;
       return `<div class="card" style="margin-bottom:10px"><div class="row"><a href="${link}"><b>${esc(r.title)}</b></a><span class="muted small mono">${esc(r.path)}</span><span class="sp"></span><span class="badge">${r.count}×</span></div>
         <ul class="list small">${r.hits.map((h) => `<li><span class="mono muted">${h.line}</span><span>${mark(h.text)}</span></li>`).join("")}</ul></div>`;
     }).join("") || '<div class="empty">No matches.</div>'}</div>`;
@@ -314,15 +417,16 @@ async function viewSearch(_, q) {
 /* ---------- Files ---------- */
 async function viewFiles(path) {
   path = path.replace(/\/$/, "");
+  if (await toPractice(path)) return;
   let f = null, t = null;
   try { t = await api("tree", { path }); } catch (e) { f = await api("file", { path }); }
   const crumbs = `<a href="#/files">root</a>` + (path ? " / " + path.split("/").map((p, i, arr) => i === arr.length - 1 ? `<span>${esc(p)}</span>` : `<a href="#/files/${arr.slice(0, i + 1).join("/")}">${esc(p)}</a>`).join(" / ") : "");
   if (t) {
     $app.innerHTML = `<div class="page"><div class="doc-head"><span class="crumbs">${crumbs}</span></div>
       <div class="tbl-wrap"><table><thead><tr><th>Name</th><th class="num">Size</th><th>Modified</th></tr></thead><tbody>
-      ${path ? `<tr class="click" data-href="#/files/${path.split("/").slice(0, -1).join("/")}"><td>↩ ..</td><td></td><td></td></tr>` : ""}
+      ${path ? `<tr class="click" data-href="#/files/${path.split("/").slice(0, -1).join("/")}"><td><a href="#/files/${path.split("/").slice(0, -1).join("/")}" style="color:inherit">Up one folder</a></td><td></td><td></td></tr>` : ""}
       ${t.entries.map((e) => `<tr class="click" data-href="${e.dir ? "#/files/" + e.path : e.name.endsWith(".md") ? "#/docs/" + e.path : "#/files/" + e.path}">
-        <td>${e.dir ? "📁" : "📄"} ${esc(e.name)}${e.dir ? "/" : ""}</td><td class="num muted">${e.dir ? (e.children ?? "") + " items" : bytes(e.size)}</td><td class="muted small">${ago(e.mtime)}</td></tr>`).join("")}
+        <td><span aria-hidden="true">${e.dir ? "📁" : "📄"}</span> <a href="${e.dir ? "#/files/" + e.path : e.name.endsWith(".md") ? "#/docs/" + e.path : "#/files/" + e.path}" style="color:inherit">${esc(e.name)}${e.dir ? "/" : ""}</a></td><td class="num muted">${e.dir ? (e.children ?? "") + " items" : bytes(e.size)}</td><td class="muted small">${ago(e.mtime)}</td></tr>`).join("")}
       </tbody></table></div>
       ${t.readme ? `<div class="card" style="margin-top:18px"><div class="muted small" style="margin-bottom:8px">README.md</div><div class="md">${renderMarkdown(t.readme, t.readme_path)}</div></div>` : ""}</div>`;
     $app.querySelectorAll("tr[data-href]").forEach((tr) => (tr.onclick = () => (location.hash = tr.dataset.href)));
@@ -331,10 +435,11 @@ async function viewFiles(path) {
   }
   let body;
   if (f.binary) {
-    body = /\.(png|jpe?g|gif|svg|webp)$/i.test(path) ? `<img src="/raw/${path}" style="max-width:100%">`
-      : `<div class="empty">Binary file (${bytes(f.size)}). <a href="/raw/${path}" target="_blank">Open raw</a></div>`;
+    body = /\.(png|jpe?g|gif|svg|webp)$/i.test(path) ? `<img src="raw/${path}" style="max-width:100%">`
+      : /\.pdf$/i.test(path) ? `<iframe class="pdf" src="raw/${path}"></iframe>`
+      : `<div class="empty">Binary file (${bytes(f.size)}). <a href="raw/${path}" target="_blank">Open raw</a></div>`;
   } else if (f.ext === ".html") {
-    body = `<iframe class="dash" src="/raw/${path}"></iframe>`;
+    body = `<iframe class="dash" src="raw/${path}"></iframe>`;
   } else if (f.csv) {
     body = csvTable(f.csv);
   } else if (f.notebook) {
@@ -343,8 +448,10 @@ async function viewFiles(path) {
   } else {
     body = `<pre class="code"><code>${withLineNumbers(highlightCode(f.text, f.ext))}</code></pre>`;
   }
-  $app.innerHTML = `<div class="page"><div class="doc-head"><span class="crumbs">${crumbs}</span><span>${bytes(f.size)} · updated ${ago(f.mtime)} · <a href="/raw/${path}" target="_blank">raw</a></span></div>
-    ${f.truncated ? '<p class="badge pill-warn">Large file: showing the first 2 MB only</p>' : ""}${body}</div>`;
+  const withNotes = MOD.notes && (f.binary || f.ext === ".csv" || f.ext === ".ipynb" || f.ext === ".py" || f.ext === ".sol");
+  $app.innerHTML = `<div class="page" style="max-width:${withNotes ? "1500px" : ""}"><div class="doc-head"><span class="crumbs">${crumbs}</span><span class="row" style="gap:14px"><span>${bytes(f.size)}</span><span>Updated ${ago(f.mtime)}</span>${withNotes ? notesToggle() : ""}<a href="raw/${path}" target="_blank" rel="noopener">Raw file</a></span></div>
+    ${f.truncated ? '<p class="badge pill-warn">Large file: showing the first 2 MB only</p>' : ""}${withNotes ? `<div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer"><div style="min-width:0">${body}</div>${notesAside()}</div>` : body}</div>`;
+  if (withNotes) { wireNotesToggle(); notesPanel(path, path.split("/").pop()); }
   const ft = document.getElementById("csvFilter");
   if (ft) ft.oninput = () => { const v = ft.value.toLowerCase(); $app.querySelectorAll("tbody tr").forEach((tr) => (tr.style.display = !v || tr.textContent.toLowerCase().includes(v) ? "" : "none")); };
   $app.querySelectorAll("td a[data-pair]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openPairAnywhere(a.dataset.pair); }));
@@ -352,7 +459,7 @@ async function viewFiles(path) {
 
 function csvTable(c) {
   const pidCol = c.header.indexOf("pair_id");
-  return `<div class="row" style="margin-bottom:10px"><input type="search" id="csvFilter" placeholder="Filter rows…" style="width:320px"><span class="muted small">${fmt(c.rows.length)} rows · ${c.header.length} columns</span></div>
+  return `<div class="row" style="margin-bottom:10px"><input type="search" id="csvFilter" placeholder="Filter rows…" aria-label="Filter rows" style="width:320px"><span class="muted small">${fmt(c.rows.length)} rows · ${c.header.length} columns</span></div>
   <div class="tbl-wrap" style="max-height:75vh"><table><thead><tr>${c.header.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>
   ${c.rows.slice(0, 5000).map((r) => `<tr>${r.map((v, i) => `<td>${i === pidCol ? `<a href="#" data-pair="${esc(v)}" class="mono">${esc(v)}</a>` : esc(v.length > 400 ? v.slice(0, 400) + "…" : v)}</td>`).join("")}</tr>`).join("")}
   </tbody></table></div>${c.rows.length > 5000 ? '<p class="muted small">First 5,000 rows shown.</p>' : ""}`;
@@ -397,7 +504,7 @@ async function viewData(_, q) {
       </div></aside>
     <section class="content">
       <div class="row" style="margin-bottom:14px"><h1 style="margin:0">Pair browser</h1><span class="sp"></span>
-        <form id="pf" class="row"><input type="search" id="pq" value="${esc(q.q || "")}" placeholder="pair id, function or contract…" style="width:280px">
+        <form id="pf" class="row"><input type="search" id="pq" value="${esc(q.q || "")}" placeholder="Pair id, function or contract…" aria-label="Search pairs" style="width:280px">
         <label class="small muted"><input type="checkbox" id="pcode" ${q.code === "1" ? "checked" : ""}> also search code</label></form></div>
       <div class="grid g2" style="margin-bottom:16px">
         <div class="card"><h3>Clone type <span class="muted small">(${fmt(res.matched)} of ${fmt(res.total)} pairs)</span></h3>${bars(res.facets.clone_type, { order: ["T1", "T2", "T3", "T4", "Not clones"], onClick: true })}</div>
@@ -515,7 +622,7 @@ async function viewPairing(_, q) {
     if (p.registry) body += `<h2>Batch registry</h2><div class="card">${kv(p.registry.summary)}<a class="small" href="#/files/${p.registry.path}">open</a></div>`;
   } else if (tab === "dash") {
     const d = p.dashboards.find((x) => x.name === q.d) || p.dashboards[0];
-    body = d ? `<div class="row" style="margin-bottom:10px">${p.dashboards.map((x) => `<a class="btn" style="${x === d ? "border-color:var(--accent);color:var(--accent)" : ""}" href="#/pairing?tab=dash&d=${enc(x.name)}">${esc(x.name)}</a>`).join("")}<span class="sp"></span><a href="/raw/${d.path}" target="_blank" class="small">open in new tab ↗</a></div><iframe class="dash" src="/raw/${d.path}"></iframe>` : '<div class="empty">No dashboards rendered yet.</div>';
+    body = d ? `<div class="row" style="margin-bottom:10px">${p.dashboards.map((x) => `<a class="btn" style="${x === d ? "border-color:var(--accent);color:var(--accent)" : ""}" href="#/pairing?tab=dash&d=${enc(x.name)}">${esc(x.name)}</a>`).join("")}<span class="sp"></span><a href="raw/${d.path}" target="_blank" class="small" rel="noopener">Open in a new tab</a></div><iframe class="dash" src="raw/${d.path}"></iframe>` : '<div class="empty">No dashboards rendered yet.</div>';
   } else if (tab === "candidates") {
     body = p.derived_stats.length ? `<div class="grid g2">${p.derived_stats.map((s) => {
       const d = s.data;
@@ -533,4 +640,413 @@ async function viewPairing(_, q) {
     <div class="tabs">${[["batches", "Batches"], ["dash", "Score dashboards"], ["candidates", "Candidate statistics"], ["policies", "Sampling policies"]].map(([k, l]) => `<a href="#/pairing?tab=${k}" class="${tab === k ? "on" : ""}">${l}</a>`).join("")}</div>${body}</div>`;
 }
 
-route();
+/* ---------- Course: shared ---------- */
+const KIND_LABEL = { lecture: "Lectures", sheet: "Exercise sheets", solution: "Solutions", tutorial: "Tutorial slides", exam: "Past exams", other: "Other" };
+const STATUS_LABEL = { done: "Done", active: "In progress", todo: "Not started" };
+const LEVEL_LABEL = { "warm-up": "Warm-up", exam: "Exam level", challenge: "Challenge" };
+const TYPE_LABEL = { sheet: "From an exercise sheet", exam: "From an old exam", new: "New exercise" };
+const pdfHref = (path, page) => `#/materials/${path}${page ? "?page=" + enc(page) : ""}`;
+const missing = (x) => (x && !x.exists ? ' <span class="badge pill-warn" title="This file was not found">missing</span>' : "");
+
+/* Solved exercises are remembered in this browser only, per module. */
+const solvedKey = () => `taskdashboard:${MOD.id}:solved`;
+function loadSolved() { try { return new Set(JSON.parse(localStorage.getItem(solvedKey()) || "[]")); } catch (e) { return new Set(); } }
+function saveSolved(set) { try { localStorage.setItem(solvedKey(), JSON.stringify([...set])); } catch (e) { /* storage blocked: progress is not kept */ } }
+const exKey = (topicId, num) => `${topicId}:${num}`;
+const exNums = (t) => (t.exercises && t.exercises.items ? t.exercises.items.map((x) => x.num) : []);
+const solvedIn = (t, solved) => exNums(t).filter((n) => solved.has(exKey(t.id, n))).length;
+
+/* The first unsolved exercise: topics in progress first, then not started, then done. */
+function nextExercise(c, solved) {
+  const rank = { active: 0, todo: 1, done: 2 };
+  const order = [...c.topics].sort((a, b) => rank[a.status] - rank[b.status]);
+  for (const t of order) {
+    const item = (t.exercises?.items || []).find((x) => !solved.has(exKey(t.id, x.num)));
+    if (item) return { topic: t, item };
+  }
+  return null;
+}
+
+function daysUntil(dateStr) {
+  const d = new Date(dateStr + "T00:00:00");
+  if (isNaN(d)) return null;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return Math.round((d - today) / 86400000);
+}
+
+/* One line of Markdown (with maths) without the surrounding <p>. */
+function renderInline(text) {
+  return renderMarkdown(text, "").replace(/^\s*<p>([\s\S]*)<\/p>\s*$/, "$1");
+}
+
+/* ---------- Course: study plan ---------- */
+async function viewCourse(_, q = {}) {
+  const c = await api("course");
+  const solved = loadSolved();
+  const next = nextExercise(c, solved);
+  const totalEx = c.topics.reduce((s, t) => s + exNums(t).length, 0);
+  const doneEx = c.topics.reduce((s, t) => s + solvedIn(t, solved), 0);
+  const days = c.exam_date ? daysUntil(c.exam_date) : null;
+  const examLine = days == null ? "" : days > 0 ? ` The exam is in ${days} days.` : days === 0 ? " The exam is today." : "";
+  const byKind = {};
+  for (const m of c.materials) (byKind[m.kind] = byKind[m.kind] || []).push(m);
+
+  let nextBlock;
+  if (c.error) nextBlock = `<div class="next" style="border-left-color:var(--red)"><div class="what"><b class="no">The study plan could not be read</b>${esc(c.error)}. Fix <code>course.json</code> in ${esc(MOD.root)} and reload.</div></div>`;
+  else if (!totalEx) nextBlock = `<div class="next"><div class="what"><b>No exercises yet</b>Add exercise files and list them under <code>exercises</code> in <code>course.json</code>.</div></div>`;
+  else if (!next) nextBlock = `<div class="next" style="border-left-color:var(--green)"><div class="what"><b>All ${totalEx} exercises solved</b>Go back over the exam traps, or redo the exercises you found hardest.</div><a class="btn" href="#/practice">Open practice</a></div>`;
+  else nextBlock = `<div class="next"><div class="what"><span class="muted">Next up in topic ${esc(next.topic.id)}, ${esc(next.topic.title)}</span><b>${esc(next.item.num)} ${esc(next.item.title)}</b></div>
+      <a class="btn primary" href="#/practice/${enc(next.topic.id)}/${enc(next.item.num)}">Continue practising</a></div>`;
+
+  const topic = (t, i) => {
+    const n = exNums(t).length, s = solvedIn(t, solved);
+    const lesson = t.notes.map((x) => `<a href="#/docs/${x.path}">Lesson: ${esc(x.title.replace(/^Topic \d+:\s*/, ""))}</a>${missing(x)}`).join("");
+    return `<li class="${t.status} ${topicClass(c, t)}" id="topic-${esc(t.id)}">
+      <span class="n tchip" aria-hidden="true">${i + 1}</span>
+      <div>
+        <h3 class="t">${n ? `<a href="#/practice/${enc(t.id)}">${esc(t.title)}</a>` : esc(t.title)}</h3>
+        ${t.goal ? `<p class="goal">${renderInline(t.goal)}</p>` : ""}
+        <div class="links">
+          ${n ? `<a href="#/practice/${enc(t.id)}">Practise ${n} exercises</a>` : t.exercises ? `<span class="muted">Exercises not written yet</span>` : ""}
+          ${lesson}
+          ${t.lecture ? `<a href="${pdfHref(t.lecture.path)}">Lecture slides</a>${missing(t.lecture)}` : ""}
+        </div>
+        ${t.focus.length ? `<details ${t.status === "active" ? "open" : ""}><summary>What the exam asks</summary><ul class="focus">${t.focus.map((f) => `<li>${renderInline(f)}</li>`).join("")}</ul></details>` : ""}
+        ${t.tasks.length ? `<details><summary>Sheets and exam tasks (${t.tasks.length})</summary><ul class="list">${t.tasks.map((x) => `<li><a href="${pdfHref(x.path, x.page)}">${esc(x.label)}</a>${missing(x)}<span class="sp"></span>${x.page ? `<span class="muted small">page ${esc(x.page)}</span>` : ""}</li>`).join("")}</ul></details>` : ""}
+      </div>
+      <div class="side-info"><div class="status ${t.status}">${STATUS_LABEL[t.status]}</div>${n ? `<div class="count">${s} of ${n} solved</div>` : ""}</div>
+    </li>`;
+  };
+
+  $app.innerHTML = `<div class="page">
+    <h1>${esc(c.title)}</h1>
+    <p class="lead">${totalEx ? `${doneEx} of ${totalEx} exercises solved.` : ""} ${c.progress.done} of ${c.progress.total} topics done.${examLine}</p>
+    ${nextBlock}
+    <h2>Study plan</h2>
+    ${c.topics.length ? `<ol class="plan">${c.topics.map(topic).join("")}</ol>`
+      : `<p class="muted">No topics yet. Add a <code>topics</code> list to <code>course.json</code> in ${esc(MOD.root)}; the TaskDashboard README shows the format.</p>`}
+    <div class="quiet-grid">
+      <section><h2>Materials</h2><ul class="list">${Object.keys(KIND_LABEL).filter((k) => byKind[k]).map((k) => `<li><a href="#/materials?kind=${k}">${KIND_LABEL[k]}</a><span class="sp"></span><span class="muted small">${byKind[k].length}</span></li>`).join("") || '<li class="muted">No PDFs found.</li>'}</ul></section>
+      <section><h2>Recent notes</h2><ul class="list">${c.notes.filter((n) => !n.path.startsWith("exercises/")).sort((a, b) => b.mtime - a.mtime).slice(0, 6).map((n) => `<li><a href="#/docs/${n.path}">${esc(n.title)}</a><span class="sp"></span><span class="muted small">${ago(n.mtime)}</span></li>`).join("") || '<li class="muted">No notes yet.</li>'}</ul></section>
+    </div></div>`;
+  if (q.t) document.getElementById("topic-" + q.t)?.scrollIntoView({ block: "center" });
+}
+
+/* ---------- Course: practice, one exercise at a time ---------- */
+/* The solution only ever appears after a click on a "Show solution" button. Reloading or sharing a link restores
+   the hints you opened, never the solution. After the last hint, "I'm still stuck" first offers related material. */
+const railKey = () => `taskdashboard:${MOD.id}:rail`;
+function loadPref(key, fallback) { try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch (e) { return fallback; } }
+function savePref(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* storage blocked */ } }
+const topicClass = (c, t) => `c${(c.topics.indexOf(t) % 6) + 1}`;
+
+function relatedHref(r) {
+  if (r.exercise) return `#/practice/${enc(r.topic)}/${enc(r.exercise)}`;
+  if (!r.path) return r.url || "#";
+  if (/\.md$/i.test(r.path)) return `#/docs/${r.path}${r.anchor ? "?a=" + enc(r.anchor) : ""}`;
+  if (/\.pdf$/i.test(r.path)) return pdfHref(r.path, r.page);
+  return `#/files/${r.path}`;
+}
+function relatedKind(r) {
+  if (r.exercise) return "Exercise";
+  const p = (r.path || "").toLowerCase();
+  if (p.endsWith(".md")) return "Lesson";
+  if (/lecture/.test(p)) return "Lecture";
+  if (/tutorial|exercise_/.test(p)) return "Tutorial";
+  if (/sheet/.test(p)) return "Sheet";
+  return "Material";
+}
+
+/* Everything that can get you unstuck: the exercise's own links first, then the topic's lesson and slides. */
+function relatedFor(ex, topic) {
+  const out = [...(ex.related || [])];
+  const has = (path) => out.some((r) => r.path === path);
+  for (const n of topic.notes) if (n.exists && !has(n.path)) out.push({ label: `Lesson: ${n.title.replace(/^Topic \d+:\s*/, "")}`, path: n.path, exists: true });
+  if (topic.lecture && topic.lecture.exists && !has(topic.lecture.path)) out.push({ label: `Lecture slides for topic ${topic.id}`, path: topic.lecture.path, exists: true });
+  return out;
+}
+const relatedList = (items) => `<ul>${items.map((r) => `<li><a href="${relatedHref(r)}">${esc(r.label)}</a><span class="kind">${relatedKind(r)}</span>${r.exists === false ? missing(r) : ""}</li>`).join("")}</ul>`;
+
+async function viewPractice(rest, q) {
+  const c = await api("course");
+  const solved = loadSolved();
+  const [tid, num] = rest.split("/").map((s) => s || "");
+  if (!tid) {  // no topic chosen: go to the next unsolved exercise, else the first topic
+    const nx = nextExercise(c, solved);
+    const t = nx ? nx.topic : c.topics.find((x) => exNums(x).length) || c.topics[0];
+    if (!t) { $app.innerHTML = `<div class="page"><h1>Practice</h1><p class="muted">No topics yet. Add them to <code>course.json</code>.</p></div>`; return; }
+    location.replace(`#/practice/${enc(t.id)}${nx && nx.topic === t ? "/" + enc(nx.item.num) : ""}`);
+    return;
+  }
+  const topic = c.topics.find((t) => t.id === tid);
+  if (!topic) { location.replace("#/practice"); return; }
+  const data = await api("exercises", { topic: topic.id });
+  const list = data.exercises || [];
+  if (list.length && !num) {
+    const first = list.find((e) => !solved.has(exKey(topic.id, e.num))) || list[0];
+    location.replace(`#/practice/${enc(topic.id)}/${enc(first.num)}`);
+    return;
+  }
+  const idx = Math.max(0, list.findIndex((e) => e.num === num));
+  const ex = list[idx];
+  const tc = topicClass(c, topic);
+
+  // side list: every topic folds open and shut (the current one too); the whole list can be hidden
+  const railOpen = loadPref(railKey(), {});
+  const railHidden = loadPref(railKey() + ":hidden", false);
+  const rail = `<nav class="rail" aria-label="Topics and exercises">
+    <div class="rail-head"><button class="icon-btn" id="railToggle" aria-expanded="${!railHidden}" aria-controls="railBody" title="${railHidden ? "Show the exercise list" : "Hide the exercise list"}" aria-label="${railHidden ? "Show the exercise list" : "Hide the exercise list"}">${railHidden ? "»" : "«"}</button><span class="lbl">Topics and exercises</span></div>
+    <div id="railBody">${c.topics.map((t) => {
+      const items = t.exercises?.items || [];
+      const open = railOpen[t.id] ?? (t.id === topic.id);
+      return `<details class="${topicClass(c, t)}" data-topic="${esc(t.id)}" ${open ? "open" : ""}>
+        <summary><span class="tchip">${esc(t.id)}</span><span class="name">${esc(t.title)}</span><span class="c">${items.length ? `${solvedIn(t, solved)}/${items.length}` : "–"}</span></summary>
+        ${items.length ? `<ol>${items.map((e) => { const on = t.id === topic.id && ex && e.num === ex.num, done = solved.has(exKey(t.id, e.num));
+          return `<li><a href="#/practice/${enc(t.id)}/${enc(e.num)}" title="${esc(e.num + " " + e.title)}" class="${on ? "on" : ""}" ${on ? 'aria-current="page"' : ""}>
+          <span class="tick">${done ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : ""}</span><span class="num">${esc(e.num)}</span><span class="tt">${esc(e.title)}</span></a></li>`; }).join("")}</ol>`
+          : `<p class="muted small" style="margin:4px 10px 8px 36px">No exercises yet.</p>`}
+      </details>`;
+    }).join("")}</div></nav>`;
+
+  const mobilePick = `<div class="row mobile-only" style="margin-bottom:16px">
+      <select id="topicSel" aria-label="Topic" style="flex:1;min-width:0">${c.topics.map((t) => `<option value="${esc(t.id)}" ${t.id === topic.id ? "selected" : ""}>${esc(t.id)}. ${esc(t.title)}</option>`).join("")}</select>
+      ${list.length ? `<select id="exSel" aria-label="Exercise">${list.map((e) => `<option value="${esc(e.num)}" ${ex && e.num === ex.num ? "selected" : ""}>${solved.has(exKey(topic.id, e.num)) ? "✓ " : ""}${esc(e.num)}</option>`).join("")}</select>` : ""}
+    </div>`;
+  const topicLine = `<div class="topic-line"><a href="#/?t=${enc(topic.id)}"><span class="tchip">${esc(topic.id)}</span>${esc(topic.title)}</a><span class="sp"></span>
+      ${list.length ? `<span>${solvedIn(topic, solved)} of ${list.length} solved</span>` : ""}</div>`;
+  const shell = (inner) => `<div class="practice ${railHidden ? "rail-hidden" : ""}">${rail}<section class="sheet ${tc}" aria-labelledby="exTitle">${mobilePick}${topicLine}${inner}</section></div>`;
+
+  if (!ex) {
+    const why = !topic.exercises ? `This topic has no exercise file yet. Add <code>"exercises": "exercises/&lt;file&gt;.md"</code> to the topic in <code>course.json</code>.`
+      : !data.exists ? `The exercise file <code>${esc(data.path)}</code> was not found in ${esc(MOD.root)}. Create it or fix the path in <code>course.json</code>.`
+      : `The file <code>${esc(data.path)}</code> has no exercises yet. Each exercise starts with a heading like <code>## ${esc(topic.id)}.1 Title</code>.`;
+    $app.innerHTML = shell(`<h1 id="exTitle">No exercises yet</h1><p>${why}</p>
+      ${topic.notes[0] ? `<p><a class="btn" href="#/docs/${topic.notes[0].path}">Read the lesson instead</a></p>` : ""}`);
+    wireRail(topic);
+    return;
+  }
+
+  const key = exKey(topic.id, ex.num);
+  const hints = ex.sections.filter((s) => s.kind === "hint");
+  const after = ex.sections.filter((s) => s.kind !== "hint");  // solution and exam trap
+  let shown = Math.min(hints.length, Math.max(0, parseInt(q.r || "0", 10) || 0));  // a link never opens the solution
+  let solutionShown = false, pausing = false;
+  const started = Date.now();
+  const related = relatedFor(ex, topic);
+  const src = ex.meta.source;
+  const meta = [
+    LEVEL_LABEL[ex.meta.level] ? `<span>${LEVEL_LABEL[ex.meta.level]}</span>` : "",
+    TYPE_LABEL[ex.meta.type] ? `<span>${TYPE_LABEL[ex.meta.type]}</span>` : "",
+    ex.meta.points ? `<span>${esc(ex.meta.points)} points</span>` : "",
+    src && src.path ? `<a href="${pdfHref(src.path, src.page)}">${esc(src.label)}${src.page ? `, page ${esc(src.page)}` : ""}</a>${missing(src)}` : "",
+  ].filter(Boolean).join("");
+  const base = data.path;
+
+  $app.innerHTML = shell(`
+    <div class="ex-head"><h1 id="exTitle"><span class="exnum">${esc(ex.num)}</span>${esc(ex.title)}</h1></div>
+    <div class="ex-meta">${meta}${solved.has(key) ? '<span class="solved-mark">✓ Solved</span>' : ""}</div>
+    <div class="task md">${renderMarkdown(ex.task, base)}</div>
+    ${related.length ? `<section class="related" aria-labelledby="relTitle"><h2 id="relTitle">Stuck? Look here before the hints</h2>${relatedList(related)}</section>` : ""}
+    <div id="revealed" aria-live="polite"></div>
+    <div class="actions" id="actions"></div>`);
+
+  const prev = list[idx - 1], nxt = list[idx + 1];
+  const go = (e) => `#/practice/${enc(topic.id)}/${enc(e.num)}`;
+  const nextTopic = c.topics[c.topics.indexOf(topic) + 1];
+  const block = (s, fresh) => `<div class="reveal ${s.kind} ${fresh ? "reveal-in" : ""}" tabindex="-1"><div class="label">${esc(s.title)}</div><div class="md">${renderMarkdown(s.md, base)}</div></div>`;
+
+  function draw(freshFrom = Infinity) {
+    const isSolved = loadSolved().has(key);
+    const minutes = Math.max(1, Math.round((Date.now() - started) / 60000));
+    let html = hints.slice(0, shown).map((s, i) => block(s, i >= freshFrom)).join("");
+    if (pausing) html += `<div class="pause reveal-in" tabindex="-1" id="pause"><h2>Before you look at the solution</h2>
+      <p>You have been on this exercise for about ${minutes} minute${minutes === 1 ? "" : "s"}. Seeing the solution now teaches far less than one more honest try.</p>
+      <ol><li>Read the task again and write down what is given and what is asked.</li>
+        <li>Find the step where you get stuck, and say it in one sentence.</li>
+        <li>Open one of these, then try that step again:</li></ol>
+      ${related.length ? relatedList(related.slice(0, 4)) : '<p class="muted">This exercise has no related material yet.</p>'}
+      <div class="row"><button class="btn primary" id="tryAgain">Try once more</button><button class="btn" id="showSol">Show solution</button></div></div>`;
+    if (solutionShown) html += after.map((s) => block(s, true)).join("");
+    document.getElementById("revealed").innerHTML = html;
+    wireAnchors(document.getElementById("revealed"));
+
+    let primary = "";
+    if (solutionShown) {
+      primary = !isSolved ? `<button class="btn primary" id="solveBtn">Mark as solved</button>`
+        : (nxt ? `<a class="btn primary" href="${go(nxt)}">Next exercise</a>`
+          : nextTopic ? `<a class="btn primary" href="#/practice/${enc(nextTopic.id)}">Go to topic ${esc(nextTopic.id)}</a>` : `<a class="btn primary" href="#/">Back to the study plan</a>`)
+          + `<button class="btn quiet" id="unsolveBtn">Mark as not solved</button>`;
+    } else if (!pausing) {
+      if (shown < hints.length) primary = `<button class="btn primary" id="hintBtn">Show ${esc(hints[shown].title.toLowerCase())}</button>`;
+      else if (after.length) primary = `<button class="btn primary" id="stuckBtn">I'm still stuck</button>`;
+      if (after.length) primary += `<button class="btn quiet" id="answerBtn" title="Shows the solution so you can compare it with your answer">Check my answer</button>`;
+    }
+    document.getElementById("actions").innerHTML = `${primary}<span class="pager">
+      ${prev ? `<a class="btn" href="${go(prev)}" aria-label="Previous exercise, ${esc(prev.num)}">Previous</a>` : ""}
+      ${nxt ? `<a class="btn" href="${go(nxt)}" aria-label="Next exercise, ${esc(nxt.num)}">Next</a>` : ""}</span>`;
+
+    const focusLast = (sel) => {
+      const el = [...document.querySelectorAll(sel)].pop();
+      if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }
+    };
+    const on = (id, fn) => document.getElementById(id)?.addEventListener("click", fn);
+    on("hintBtn", () => {
+      shown += 1;
+      history.replaceState(null, "", `#/practice/${enc(topic.id)}/${enc(ex.num)}?r=${shown}`);
+      draw(shown - 1); focusLast("#revealed .reveal.hint");
+    });
+    on("stuckBtn", () => { pausing = true; draw(); focusLast("#pause"); });
+    on("tryAgain", () => { pausing = false; draw(); document.getElementById("exTitle").scrollIntoView({ block: "start" }); });
+    const reveal = () => { pausing = false; solutionShown = true; draw(); focusLast("#revealed .reveal.solution"); };
+    on("showSol", reveal);
+    on("answerBtn", reveal);
+    on("solveBtn", () => { const s = loadSolved(); s.add(key); saveSolved(s); draw(); updateRail(); });
+    on("unsolveBtn", () => { const s = loadSolved(); s.delete(key); saveSolved(s); draw(); updateRail(); });
+  }
+  function updateRail() {  // solved marks without a full re-render, so the open solution stays open
+    const s = loadSolved();
+    const a = document.querySelector(".rail a.on .tick");
+    if (a) a.innerHTML = s.has(key) ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : "";
+    const sm = document.querySelector(".ex-meta .solved-mark");
+    if (s.has(key) && !sm) document.querySelector(".ex-meta").insertAdjacentHTML("beforeend", '<span class="solved-mark">✓ Solved</span>');
+    if (!s.has(key) && sm) sm.remove();
+  }
+  draw();
+  wireRail(topic);
+  if (!q.r) window.scrollTo(0, 0);
+}
+
+function wireRail(topic) {
+  document.getElementById("topicSel")?.addEventListener("change", (e) => (location.hash = `#/practice/${enc(e.target.value)}`));
+  document.getElementById("exSel")?.addEventListener("change", (e) => (location.hash = `#/practice/${enc(topic.id)}/${enc(e.target.value)}`));
+  document.querySelectorAll(".rail details").forEach((d) => d.addEventListener("toggle", () => {
+    const open = loadPref(railKey(), {}); open[d.dataset.topic] = d.open; savePref(railKey(), open);
+  }));
+  const btn = document.getElementById("railToggle");
+  btn?.addEventListener("click", () => {
+    const wrap = document.querySelector(".practice");
+    const hidden = !wrap.classList.contains("rail-hidden");
+    wrap.classList.toggle("rail-hidden", hidden);
+    savePref(railKey() + ":hidden", hidden);
+    btn.setAttribute("aria-expanded", String(!hidden));
+    const label = hidden ? "Show the exercise list" : "Hide the exercise list";
+    btn.title = label; btn.setAttribute("aria-label", label); btn.textContent = hidden ? "»" : "«";
+  });
+  const cur = document.querySelector(".rail a.on"), railEl = document.querySelector(".rail");
+  if (cur && railEl) railEl.scrollTop = cur.offsetTop - railEl.clientHeight / 2;
+}
+
+/* ---------- Notes next to a file, saved as Markdown in the module's notes folder (an Obsidian vault) ---------- */
+const notesHiddenKey = () => `taskdashboard:${MOD.id}:notesHidden`;
+const notesHidden = () => loadPref(notesHiddenKey(), false);
+const notesToggle = () => `<button class="btn quiet" id="notesToggle" aria-controls="notesPanel" aria-expanded="${!notesHidden()}">${notesHidden() ? "Show notes" : "Hide notes"}</button>`;
+const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="notesTitle"><div class="loading" style="padding:8px">Loading notes…</div></aside>`;
+function wireNotesToggle() {
+  const b = document.getElementById("notesToggle");
+  b?.addEventListener("click", () => {
+    const v = document.getElementById("viewer"), hidden = !v.classList.contains("notes-hidden");
+    v.classList.toggle("notes-hidden", hidden); savePref(notesHiddenKey(), hidden);
+    b.textContent = hidden ? "Show notes" : "Hide notes"; b.setAttribute("aria-expanded", String(!hidden));
+    if (!hidden) document.getElementById("noteText")?.focus();
+  });
+}
+
+async function notesPanel(path, title) {
+  const el = document.getElementById("notesPanel");
+  if (!el) return;
+  let note;
+  try { note = await api("note", { path }, { fresh: true }); } catch (e) { el.innerHTML = `<p class="status err">Notes could not be loaded: ${esc(e.message)}</p>`; return; }
+  if (!note.enabled) { el.innerHTML = `<h2 id="notesTitle">Notes</h2><p class="muted small">Notes are off for this module. Add <code>"notes_dir"</code> to it in <code>config.json</code> and restart the server.</p>`; return; }
+  let mtime = note.mtime, saved = note.text, timer = null, saving = false, preview = false;
+  const fileName = note.file.split(/[\\/]/).pop();
+  el.innerHTML = `<div class="row" style="gap:8px"><h2 id="notesTitle">Notes on ${esc(title)}</h2><span class="sp"></span>
+      <button class="btn quiet" id="notePreview" aria-pressed="false">Preview</button></div>
+    <p class="where">Saved to ${note.vault ? `your Obsidian vault “${esc(note.vault)}”` : "the notes folder"} as <b>${esc(fileName)}</b>.${note.obsidian ? ` <a href="${esc(note.obsidian)}">Open in Obsidian</a>` : ""}</p>
+    <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write what you want to remember: key ideas, page numbers, questions for the tutorial…" spellcheck="true">${esc(note.text)}</textarea>
+    <div class="preview md" id="notePrev" hidden></div>
+    <p class="status" id="noteStatus" role="status" aria-live="polite">${note.exists ? `Saved ${ago(note.mtime)}` : "Nothing saved yet. Notes save as you type."}</p>`;
+  const ta = document.getElementById("noteText"), st = document.getElementById("noteStatus");
+  const setStatus = (text, cls = "") => { st.textContent = text; st.className = "status " + cls; };
+  async function save() {
+    clearTimeout(timer);
+    if (saving || ta.value === saved) return;
+    saving = true; setStatus("Saving…");
+    const text = ta.value;
+    try {
+      const r = await fetch("api/note", { method: "POST", headers: { "Content-Type": "application/json", "X-TaskDashboard": "1" },
+        body: JSON.stringify({ path, text, base_mtime: mtime }) });
+      const j = await r.json();
+      if (r.status === 409) {
+        setStatus("This note was changed in Obsidian. Copy your text, then reload the page to see the newer version.", "err");
+      } else if (!r.ok) {
+        setStatus(`Not saved: ${j.error || r.statusText}`, "err");
+      } else {
+        saved = text; mtime = j.mtime;
+        setStatus(j.exists ? `Saved to Obsidian at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Nothing to save.", j.exists ? "ok" : "");
+      }
+    } catch (e) {
+      setStatus("Not saved: the server is not reachable. Your text is still here.", "err");
+    } finally { saving = false; }
+    if (ta.value !== saved && st.className.indexOf("err") < 0) schedule();
+  }
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(save, 900); };
+  ta.addEventListener("input", () => { setStatus("Unsaved changes…"); schedule(); });
+  ta.addEventListener("blur", save);
+  ta.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); } });
+  document.getElementById("notePreview").addEventListener("click", (e) => {
+    preview = !preview;
+    const pv = document.getElementById("notePrev");
+    if (preview) { pv.innerHTML = renderMarkdown(ta.value || "_Nothing written yet._", ""); }
+    pv.hidden = !preview; ta.hidden = preview;
+    e.currentTarget.textContent = preview ? "Edit" : "Preview"; e.currentTarget.setAttribute("aria-pressed", String(preview));
+  });
+  window.addEventListener("hashchange", save, { once: true });  // leaving the page saves what is left
+}
+
+/* ---------- Course: materials (PDF viewer with notes) ---------- */
+async function viewMaterials(path, q) {
+  const c = await api("course");
+  let noted = new Set();
+  if (MOD.notes) { try { noted = new Set((await api("notes", {}, { fresh: true })).sources); } catch (e) { /* marks are optional */ } }
+  const groups = Object.keys(KIND_LABEL).map((k) => [k, c.materials.filter((m) => m.kind === k)]).filter(([, l]) => l.length);
+  const noteMark = (m) => (noted.has(m.path) ? ' <span class="sr">(has notes)</span>' : "");
+  const side = groups.map(([k, list]) => `<div class="grp">${KIND_LABEL[k]}</div>` +
+    list.map((m) => `<a href="${pdfHref(m.path)}" class="${m.path === path ? "on" : ""} ${noted.has(m.path) ? "has-note" : ""}" title="${esc(m.name)}">${esc(m.title)}${noteMark(m)}</a>`).join("")).join("");
+  const sideHtml = `<aside class="side" aria-label="Materials"><input type="search" id="matFilter" placeholder="Filter materials…" aria-label="Filter materials" style="width:100%;margin-bottom:8px"><div class="tree" id="matTree">${side || '<div class="muted small" style="padding:8px">No PDFs found.</div>'}</div></aside>`;
+  let content;
+  if (path) {
+    const m = c.materials.find((x) => x.path === path) || { title: path.split("/").pop(), path };
+    const file = `raw/${path.split("/").map(enc).join("/")}`;
+    const src = `${file}#${q.page ? "page=" + enc(q.page) + "&" : ""}navpanes=0&view=FitH`;
+    const topics = c.topics.filter((t) => t.lecture?.path === path || t.tasks.some((x) => x.path === path));
+    content = `<section class="content pdfwrap"><div class="doc-head"><span><b style="color:var(--ink)">${esc(m.title)}</b>${q.page ? ` <span>page ${esc(q.page)}</span>` : ""}</span>
+        <span class="row" style="gap:14px">${topics.length ? `<span>Used in ${topics.map((t) => `<a href="#/?t=${enc(t.id)}" title="${esc(t.title)}">topic ${esc(t.id)}</a>`).join(", ")}</span>` : ""}${MOD.notes ? notesToggle() : ""}<a href="${file}${q.page ? "#page=" + enc(q.page) : ""}" target="_blank" rel="noopener">Open in a new tab</a></span></div>
+      ${MOD.notes ? `<div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer"><iframe class="pdf" src="${src}" title="${esc(m.title)}"></iframe>${notesAside()}</div>`
+        : `<iframe class="pdf" src="${src}" title="${esc(m.title)}"></iframe>`}</section>`;
+  } else {
+    const numbered = ["lecture", "sheet", "solution", "tutorial"];
+    const nums = [...new Set(c.materials.filter((m) => m.num != null && numbered.includes(m.kind)).map((m) => m.num))].sort((a, b) => a - b);
+    const cell = (kind, n) => { const ms = c.materials.filter((x) => x.kind === kind && x.num === n); return ms.length ? ms.map((m) => `<a href="${pdfHref(m.path)}" class="${noted.has(m.path) ? "has-note" : ""}">${esc(m.title)}${noteMark(m)}</a>`).join("<br>") : '<span class="muted">–</span>'; };
+    const other = c.materials.filter((m) => !(m.num != null && numbered.includes(m.kind)));
+    const kf = q.kind;
+    content = `<section class="content"><h1>Materials</h1><p class="lead">${c.materials.length} PDFs in this course. Open one to read it${MOD.notes ? " and take notes next to it; notes are saved to your Obsidian vault" : ""}.</p>
+      ${nums.length && (!kf || numbered.includes(kf)) ? `<div class="tbl-wrap" style="margin-top:18px"><table><thead><tr><th class="num">Week</th><th>Lecture</th><th>Exercise sheet</th><th>Solution</th><th>Tutorial</th></tr></thead><tbody>
+        ${nums.map((n) => `<tr><td class="num muted">${n}</td><td>${cell("lecture", n)}</td><td>${cell("sheet", n)}</td><td>${cell("solution", n)}</td><td>${cell("tutorial", n)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      ${["exam", "other", ...numbered].map((k) => [k, other.filter((m) => m.kind === k)]).filter(([k, l]) => l.length && (!kf || kf === k)).map(([k, l]) =>
+        `<h2>${KIND_LABEL[k]}</h2><ul class="list">${l.map((m) => `<li><a href="${pdfHref(m.path)}" class="${noted.has(m.path) ? "has-note" : ""}">${esc(m.title)}${noteMark(m)}</a><span class="sp"></span><span class="muted small">${bytes(m.size).replace(" ", " ")}</span></li>`).join("")}</ul>`).join("")}
+      ${noted.size ? `<p class="muted small" style="margin-top:20px"><span class="has-note"></span> marks files with notes.</p>` : ""}
+    </section>`;
+  }
+  $app.innerHTML = `<div class="split">${sideHtml}${content}</div>`;
+  const tree = document.getElementById("matTree");
+  const on = tree.querySelector("a.on"), sideEl = tree.closest(".side");
+  window.scrollTo(0, 0);
+  if (on && sideEl) sideEl.scrollTop = on.offsetTop - sideEl.clientHeight / 2;  // scroll only the list, not the page
+  document.getElementById("matFilter").oninput = (e) => {
+    const v = e.target.value.toLowerCase();
+    tree.querySelectorAll("a").forEach((a) => (a.style.display = !v || (a.textContent + a.title).toLowerCase().includes(v) ? "" : "none"));
+  };
+  if (path && MOD.notes) { wireNotesToggle(); notesPanel(path, (c.materials.find((x) => x.path === path) || {}).title || path.split("/").pop()); }
+}
+
+init();

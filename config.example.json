@@ -1,4 +1,20 @@
 {
-  "root": "~/Projects/YourProject",
-  "port": 8765
+  "port": 8765,
+  "modules": [
+    {
+      "id": "myproject",
+      "name": "My project",
+      "type": "project",
+      "root": "~/Projects/YourProject"
+    },
+    {
+      "id": "course1",
+      "name": "Course 1",
+      "type": "course",
+      "root": "~/Projects/Course1",
+      "mounts": { "materials": "~/Google Drive/Uni/Course1" },
+      "notes_dir": "~/Google Drive/Obsidian vault/Course1/TaskboardNotes",
+      "description": "Study plan, slides, exercise sheets and notes."
+    }
+  ]
 }

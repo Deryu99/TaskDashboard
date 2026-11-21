@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""TaskDashboard: a local website to browse a project folder.
+"""TaskDashboard: a local website for your projects and uni courses, one module per folder.
 
-Run:  python3 serve.py --root /path/to/project     (then open http://127.0.0.1:8765)
-      python3 serve.py                              (uses "root" from config.json)
+Run:  python3 serve.py                              (modules from config.json, then open http://127.0.0.1:8765)
+      python3 serve.py --root /path/to/project     (just that folder)
 
-Standard library only (Python 3.9+). The server reads the project files live,
-so docs, labels and results are always current; nothing is copied or built.
+Standard library only (Python 3.9+). The server reads the module files live,
+so docs, notes, labels and results are always current; nothing is copied or built.
 It listens on 127.0.0.1 only and never serves secrets (.env, .git, identities).
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ import io
 import json
 import mimetypes
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -24,7 +25,7 @@ import time
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "config.json"
@@ -34,12 +35,55 @@ SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".idea", ".
 SECRET_NAMES = {".env", ".annotation-identity.json"}
 TEXT_EXT = {".md", ".py", ".txt", ".json", ".jsonl", ".csv", ".xml", ".yml", ".yaml", ".toml", ".sh", ".html",
             ".sol", ".ipynb", ".cfg", ".ini", ".lock", ".gitignore", ".example"}
-MAX_TEXT = 2_000_000          # bytes of a file shown as text
+BINARY_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".zip", ".gz", ".docx", ".xlsx", ".pptx", ".mp4", ".mp3"}
+MAX_TEXT = 2_000_000         # bytes of a file shown as text
 MAX_PAIR_FILE = 80_000_000    # pair datasets larger than this are not loaded
 CLONE_ORDER = ["T1", "T2", "T3", "T4", "Not clones"]
 
-ROOT: Path = Path.cwd()  # folder shown by the site, set in main()
-REPO: Path = ROOT         # the git repo inside ROOT (docs, results, reports), set in main()
+MODULE_TYPES = ("project", "course")
+MODULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+RESERVED_IDS = {"api", "raw", "static", "index.html", "app.js", "style.css"}
+
+
+# ---------------------------------------------------------------- modules
+class Module:
+    """One entry of the site: a folder shown with the views of its type.
+
+    type "project": research project views (docs, pair datasets, experiments, pairing, files).
+    type "course":  uni course views (topics from course.json, PDF materials, notes, files).
+    mounts: extra folders shown inside the module under a name, e.g. {"materials": "G:/My Drive/Uni/ML1"},
+            so course PDFs can stay in a synced drive while notes live in the module root.
+    """
+
+    def __init__(self, id: str, name: str, type: str, root: Path, repo: Path | None = None,
+                 mounts: dict[str, Path] | None = None, description: str = "", notes_dir: Path | None = None):
+        self.id, self.name, self.type, self.root = id, name, type, root
+        self.repo = repo or (find_repo(root) if type == "project" else root)
+        self.mounts = mounts or {}
+        self.description = description
+        self.notes_dir = notes_dir  # where notes on files are written (e.g. a folder in an Obsidian vault)
+
+    def bases(self) -> list[tuple[str, Path]]:
+        """(prefix, folder) pairs, mounts first so the more specific match wins."""
+        return [(k + "/", v) for k, v in self.mounts.items()] + [("", self.root)]
+
+    def info(self) -> dict:
+        return {"id": self.id, "name": self.name, "type": self.type, "root": str(self.root),
+                "mounts": {k: str(v) for k, v in self.mounts.items()}, "description": self.description,
+                "notes": bool(self.notes_dir), "notes_dir": str(self.notes_dir) if self.notes_dir else None}
+
+
+MODULES: dict[str, Module] = {}
+_ctx = threading.local()
+
+
+def cur() -> Module:
+    """The module of the request being handled (set per request thread in Handler.do_GET)."""
+    return _ctx.module
+
+
+def expand(p: str) -> Path:
+    return Path(os.path.expanduser(p)).resolve()
 
 
 # ---------------------------------------------------------------- helpers
@@ -54,18 +98,37 @@ def is_secret(p: Path) -> bool:
 
 def safe_path(rel: str) -> Path | None:
     rel = unquote(rel or "").lstrip("/")
-    p = (ROOT / rel).resolve()
+    m = cur()
+    head, _, tail = rel.partition("/")
+    base = m.mounts.get(head)
+    if base is None:
+        base, tail = m.root, rel
+    p = (base / tail).resolve()
     try:
-        p.relative_to(ROOT)
+        inner = p.relative_to(base)
     except ValueError:
         return None
-    if is_secret(p.relative_to(ROOT)):
+    if is_secret(inner):
         return None
     return p
 
 
 def rel(p: Path) -> str:
-    return p.resolve().relative_to(ROOT).as_posix()
+    p = p.resolve()
+    for prefix, base in cur().bases():
+        try:
+            r = p.relative_to(base).as_posix()
+        except ValueError:
+            continue
+        return (prefix + r).rstrip("/") if r != "." else prefix.rstrip("/")
+    raise ValueError(f"{p} is outside module {cur().id}")
+
+
+def walk_all(exts: set[str] | None = None, max_size: int | None = None):
+    """walk() over the module root and every mount."""
+    for _, base in cur().bases():
+        if base.is_dir():
+            yield from walk(base, exts, max_size)
 
 
 def walk(base: Path, exts: set[str] | None = None, max_size: int | None = None):
@@ -73,7 +136,7 @@ def walk(base: Path, exts: set[str] | None = None, max_size: int | None = None):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for f in sorted(filenames):
             p = Path(dirpath) / f
-            if is_secret(p.relative_to(ROOT)) or f == ".DS_Store":
+            if is_secret(p.relative_to(base)) or f == ".DS_Store":
                 continue
             if exts and p.suffix.lower() not in exts:
                 continue
@@ -117,6 +180,7 @@ class Cache:
         self._lock = threading.Lock()
 
     def get(self, key, paths, build):
+        key = (cur().id, key)  # modules never share entries
         stamp = tuple((str(p), p.stat().st_mtime if p.exists() else 0) for p in paths)
         with self._lock:
             hit = self._d.get(key)
@@ -173,7 +237,7 @@ def looks_like_pairs(p: Path) -> bool:
 def discover_datasets() -> list[Path]:
     def build():
         found = []
-        for p in walk(ROOT, {".json"}, MAX_PAIR_FILE):
+        for p in walk_all({".json"}, MAX_PAIR_FILE):
             if looks_like_pairs(p):
                 found.append(p)
         return found
@@ -218,7 +282,7 @@ def load_dataset(p: Path) -> list[dict]:
 
 
 def corrections() -> dict[str, list[dict]]:
-    p = REPO / "labelstudio" / "corrected" / "changes.csv"
+    p = cur().repo / "labelstudio" / "corrected" / "changes.csv"
     if not p.exists():
         return {}
 
@@ -231,7 +295,7 @@ def corrections() -> dict[str, list[dict]]:
 
 
 def run_dirs() -> list[Path]:
-    base = REPO / "llm_labelling" / "results"
+    base = cur().repo / "llm_labelling" / "results"
     return sorted((p.parent for p in base.glob("*/*/run.json")), reverse=True) if base.exists() else []
 
 
@@ -258,7 +322,7 @@ def llm_labels_for(pair_id: str) -> list[dict]:
 def api_overview(q):
     git = []
     try:
-        res = subprocess.run(["git", "-C", str(REPO), "log", "-15", "--date=short",
+        res = subprocess.run(["git", "-C", str(cur().repo), "log", "-15", "--date=short",
                               "--pretty=format:%h\t%ad\t%an\t%s"], capture_output=True, text=True, timeout=5)
         for line in res.stdout.splitlines():
             h, d, a, s = (line.split("\t", 3) + ["", "", "", ""])[:4]
@@ -267,14 +331,14 @@ def api_overview(q):
         pass
 
     areas = []
-    for d in sorted(p for p in REPO.iterdir() if p.is_dir() and p.name not in SKIP_DIRS and not p.name.startswith(".")):
+    for d in sorted(p for p in cur().repo.iterdir() if p.is_dir() and p.name not in SKIP_DIRS and not p.name.startswith(".")):
         readme = d / "README.md"
         areas.append({"name": d.name, "path": rel(d), "readme": rel(readme) if readme.exists() else None,
                       "title": md_title(readme) if readme.exists() else d.name,
                       "summary": first_paragraph(readme) if readme.exists() else ""})
 
-    recent = sorted(walk(ROOT, {".md"}), key=lambda p: p.stat().st_mtime, reverse=True)[:10]
-    meetings = sorted((REPO / "docs" / "meetings").glob("*.md"), reverse=True) if (REPO / "docs" / "meetings").exists() else []
+    recent = sorted(walk_all({".md"}), key=lambda p: p.stat().st_mtime, reverse=True)[:10]
+    meetings = sorted((cur().repo / "docs" / "meetings").glob("*.md"), reverse=True) if (cur().repo / "docs" / "meetings").exists() else []
 
     stats = {}
     for d in derived_stats():
@@ -292,8 +356,8 @@ def api_overview(q):
         stats["clone_types"] = count(rows, "clone_type")
     stats["corrections"] = sum(len(v) for v in corrections().values())
     stats["llm_runs"] = len(run_dirs())
-    return {"project": md_title(REPO / "README.md"), "intro": first_paragraph(REPO / "README.md"),
-            "root": str(ROOT), "repo": "" if REPO == ROOT else rel(REPO), "areas": areas, "git": git, "stats": stats,
+    return {"project": md_title(cur().repo / "README.md"), "intro": first_paragraph(cur().repo / "README.md"),
+            "root": str(cur().root), "repo": "" if cur().repo == cur().root else rel(cur().repo), "areas": areas, "git": git, "stats": stats,
             "recent": [{"path": rel(p), "title": md_title(p), "mtime": p.stat().st_mtime} for p in recent],
             "meetings": [{"path": rel(p), "title": md_title(p), "summary": first_paragraph(p)} for p in meetings]}
 
@@ -307,7 +371,7 @@ def count(rows, key):
 
 def api_docs(q):
     out = []
-    for p in walk(ROOT, {".md"}):
+    for p in walk_all({".md"}):
         r = rel(p)
         out.append({"path": r, "title": md_title(p), "mtime": p.stat().st_mtime, "size": p.stat().st_size})
     return {"docs": out}
@@ -317,10 +381,16 @@ def api_tree(q):
     p = safe_path(q.get("path", ""))
     if not p or not p.is_dir():
         return None
+    at_root = p == cur().root
     entries = []
+    if at_root:  # mounted folders show up as top-level folders
+        for name, base in cur().mounts.items():
+            if base.is_dir():
+                entries.append({"name": name, "path": name, "dir": True, "size": None, "mtime": base.stat().st_mtime,
+                                "children": sum(1 for _ in base.iterdir()), "mount": str(base)})
     for c in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
         if c.name in SKIP_DIRS or c.name == ".DS_Store" or (c.is_dir() and c.name.startswith(".")) \
-                or is_secret(c.relative_to(ROOT)):
+                or is_secret(Path(c.name)) or (at_root and c.name in cur().mounts):
             continue
         try:
             st = c.stat()
@@ -330,7 +400,7 @@ def api_tree(q):
                         "mtime": st.st_mtime,
                         "children": sum(1 for _ in c.iterdir()) if c.is_dir() else None})
     readme = p / "README.md"
-    return {"path": rel(p) if p != ROOT else "", "entries": entries,
+    return {"path": "" if at_root else rel(p), "entries": entries,
             "readme": readme.read_text(encoding="utf-8", errors="replace") if readme.exists() else None,
             "readme_path": rel(readme) if readme.exists() else None}
 
@@ -341,6 +411,9 @@ def api_file(q):
         return None
     size = p.stat().st_size
     out = {"path": rel(p), "size": size, "mtime": p.stat().st_mtime, "ext": p.suffix.lower(), "truncated": False}
+    if p.suffix.lower() in BINARY_EXT:  # no need to read big PDFs just to find out
+        out["binary"] = True
+        return out
     with p.open("rb") as fh:
         data = fh.read(MAX_TEXT + 1)
     if b"\x00" in data[:4000]:
@@ -372,7 +445,19 @@ def api_search(q):
     rx = re.compile(re.escape(term), re.I)
     exts = {".md"} if q.get("scope") != "all" else {".md", ".py", ".txt", ".csv", ".xml", ".sh", ".toml"}
     results = []
-    for p in walk(ROOT, exts, 3_000_000):
+    ex_files = exercise_topics() if cur().type == "course" else {}
+    for p in walk_all(exts, 3_000_000):
+        r = rel(p)
+        if r in ex_files:  # search the tasks only, so a search never shows a hint or a solution
+            for ex in (exercise_file(r) or {}).get("exercises", []):
+                hay = f"{ex['title']}\n{ex['task']}"
+                n = len(rx.findall(hay))
+                if n:
+                    line = next((l for l in hay.splitlines() if rx.search(l)), ex["title"])
+                    results.append({"path": r, "title": f"Exercise {ex['num']}: {ex['title']}", "count": n,
+                                    "practice": {"topic": ex_files[r], "num": ex["num"]},
+                                    "hits": [{"line": ex["num"], "text": line.strip()[:240]}]})
+            continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -504,7 +589,7 @@ def api_runs(q):
                      "readme": rel(d / "README.md") if (d / "README.md").exists() else None,
                      "has_pairs": (d / "pairs").exists(),
                      "settings": j.get("settings")})
-    exp = REPO / "docs" / "experiments"
+    exp = cur().repo / "docs" / "experiments"
     reports = [{"path": rel(p), "title": md_title(p)} for p in sorted(exp.glob("*.md"), reverse=True)] if exp.exists() else []
     return {"runs": runs, "reports": reports}
 
@@ -533,7 +618,7 @@ def api_run_pairs(q):
 
 
 def api_pairing(q):
-    base = REPO / "reports"
+    base = cur().repo / "reports"
     out = {"registry": None, "batches": [], "dashboards": [], "policies": []}
     for reg in base.glob("*/batch_registry.json"):
         try:
@@ -565,8 +650,8 @@ def derived_stats() -> list[dict]:
     """stats.json files inside any `derived/` folder (candidate generation output)."""
     def build():
         out = []
-        for f in walk(ROOT, {".json"}, 5_000_000):
-            if f.name == "stats.json" and "derived" in f.relative_to(ROOT).parts:
+        for f in walk_all({".json"}, 5_000_000):
+            if f.name == "stats.json" and "derived" in rel(f).split("/"):
                 try:
                     out.append({"path": rel(f), "data": json.loads(f.read_text())})
                 except Exception:
@@ -575,9 +660,381 @@ def derived_stats() -> list[dict]:
     return CACHE.get(("derived", int(time.time() // 60)), [], build)
 
 
+# ---------------------------------------------------------------- course modules
+COURSE_FILE = "course.json"
+TOPIC_STATUS = ("todo", "active", "done")
+KIND_ORDER = ["lecture", "sheet", "solution", "tutorial", "exam", "other"]
+KIND_RULES = [
+    ("solution", re.compile(r"(^|[_\-\s])(sol|solution|solutions|loesung|lösung)([_\-\s.]|$)", re.I)),
+    ("exam", re.compile(r"exam|klausur|pr(ü|ue)fung", re.I)),
+    ("lecture", re.compile(r"lecture|vorlesung|slides|folien", re.I)),
+    ("tutorial", re.compile(r"tutorial|tutorium|session", re.I)),
+    ("sheet", re.compile(r"sheet|blatt|exercise|[uü]e?bung", re.I)),
+]
+
+# Exercise files: "## 1.2 Title", meta lines ("Source:", "Type:", "Level:", "Points:"), the task,
+# then "### Hint 1", "### Hint 2", "### Solution" and optional "### Exam trap" (see README).
+EX_META_RE = re.compile(r"^(Source|Type|Level|Points|Time|Related):\s*(.+?)\s*$", re.I)
+MD_LINKS_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+EX_REF_RE = re.compile(r"^#(\d+(?:\.\d+)+)$")
+MD_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)\s]+)\)$")
+EX_HEAD_RE = re.compile(r"^(\d+(?:\.\d+)*)\s+(.*)$")
+
+
+def classify_material(p: Path) -> tuple[str, int | None, str]:
+    """Kind, number and title of a course PDF, guessed from its file name (lecture03.pdf → lecture 3)."""
+    stem = p.stem
+    kind = next((k for k, rx in KIND_RULES if rx.search(stem)), "other")
+    m = re.search(r"\d+", stem)
+    num = int(m.group()) if m and kind in ("lecture", "sheet", "solution") else None
+    if kind == "lecture" and num is not None:
+        title = f"Lecture {num}"
+    elif kind == "sheet" and num is not None:
+        title = f"Sheet {num}"
+    elif kind == "solution" and num is not None:
+        title = f"Sheet {num} solution"
+    else:
+        title = re.sub(r"[_]+", " ", stem).strip()
+    return kind, num, title
+
+
+def course_config() -> tuple[dict, str | None]:
+    """course.json of the current module (optional): title, topics, material overrides."""
+    p = cur().root / COURSE_FILE
+    if not p.exists():
+        return {}, None
+
+    def build():
+        try:
+            j = json.loads(p.read_text(encoding="utf-8"))
+            return (j, None) if isinstance(j, dict) else ({}, f"{COURSE_FILE} must hold a JSON object")
+        except Exception as e:  # noqa: BLE001
+            return {}, f"{COURSE_FILE} could not be read: {e}"
+    return CACHE.get("course.json", [p], build)
+
+
+def course_progress(topics: list[dict]) -> dict:
+    c = {s: 0 for s in TOPIC_STATUS}
+    for t in topics:
+        c[t.get("status") if t.get("status") in TOPIC_STATUS else "todo"] += 1
+    return c | {"total": len(topics)}
+
+
+def link_info(path: str | None) -> dict | None:
+    if not path:
+        return None
+    p = safe_path(path)
+    return {"path": path, "exists": bool(p and p.is_file())}
+
+
+def note_link(path: str) -> dict:
+    p = safe_path(path)
+    ok = bool(p and p.is_file())
+    return {"path": path, "exists": ok, "title": md_title(p) if ok else Path(path).stem}
+
+
+def resolve_link(href: str, from_file: str) -> dict:
+    """A Markdown link target relative to `from_file`, as a module path plus optional PDF page."""
+    target, _, frag = href.partition("#")
+    if re.match(r"^[a-z]+:", target):
+        return {"url": href}
+    path = posixpath.normpath(posixpath.join(posixpath.dirname(from_file), unquote(target)))
+    page = re.match(r"^page=(\d+)$", frag or "")
+    return {"path": path, "page": int(page.group(1)) if page else None, "anchor": None if page or not frag else frag,
+            "exists": bool((p := safe_path(path)) and p.is_file())}
+
+
+def related_link(label: str, href: str, from_file: str) -> dict:
+    """A "Related:" link: another exercise (#2.1), a note or a PDF page."""
+    m = EX_REF_RE.match(href)
+    if m:
+        return {"label": label, "exercise": m.group(1), "topic": m.group(1).split(".")[0]}
+    return {"label": label, **resolve_link(href, from_file)}
+
+
+def parse_exercises(text: str, path: str) -> dict:
+    """Split an exercise file into intro and exercises with meta, task text and hint/solution sections."""
+    lines = text.splitlines()
+    title, intro, exercises, cur_ex, cur_sec = "", [], [], None, None
+    in_code = False
+    for line in lines:
+        if line.lstrip().startswith(("```", "~~~")):
+            in_code = not in_code
+        if in_code or line.lstrip().startswith(("```", "~~~")):  # headings inside code blocks are code
+            (cur_sec["md"] if cur_sec is not None else cur_ex["task"] if cur_ex is not None else intro).append(line)
+            continue
+        if line.startswith("# ") and not title and cur_ex is None:
+            title = line[2:].strip()
+        elif line.startswith("## "):
+            head = line[3:].strip()
+            m = EX_HEAD_RE.match(head)
+            cur_ex = {"num": m.group(1) if m else str(len(exercises) + 1), "title": m.group(2) if m else head,
+                      "meta": {}, "task": [], "sections": []}
+            cur_sec = None
+            exercises.append(cur_ex)
+        elif cur_ex is None:
+            intro.append(line)
+        elif line.startswith("### "):
+            name = line[4:].strip()
+            low = name.lower()
+            kind = "hint" if low.startswith("hint") else "solution" if low.startswith("solution") else "extra"
+            cur_sec = {"kind": kind, "title": name, "md": []}
+            cur_ex["sections"].append(cur_sec)
+        elif cur_sec is not None:
+            cur_sec["md"].append(line)
+        else:
+            m = EX_META_RE.match(line)
+            if m and not any(l.strip() for l in cur_ex["task"]):
+                key, val = m.group(1).lower(), m.group(2)
+                if key == "source":
+                    lm = MD_LINK_RE.match(val)
+                    cur_ex["meta"]["source"] = {"label": lm.group(1), **resolve_link(lm.group(2), path)} if lm else {"label": val}
+                elif key == "related":
+                    cur_ex.setdefault("related", []).extend(related_link(lbl, href, path) for lbl, href in MD_LINKS_RE.findall(val))
+                else:
+                    cur_ex["meta"][key] = val
+            else:
+                cur_ex["task"].append(line)
+    for ex in exercises:
+        ex.setdefault("related", [])
+        ex["task"] = "\n".join(ex["task"]).strip()
+        for s in ex["sections"]:
+            s["md"] = "\n".join(s["md"]).strip()
+        ex["has_solution"] = any(s["kind"] == "solution" for s in ex["sections"])
+    return {"title": title, "intro": "\n".join(intro).strip(), "exercises": exercises}
+
+
+def exercise_file(path: str) -> dict | None:
+    p = safe_path(path)
+    if not p or not p.is_file():
+        return None
+    return CACHE.get(("exercises", path), [p], lambda: parse_exercises(p.read_text(encoding="utf-8", errors="replace"), path))
+
+
+def exercise_topics() -> dict[str, str]:
+    """Exercise file path -> topic id, from course.json."""
+    cfg, _ = course_config()
+    return {t["exercises"]: str(t.get("id") or i) for i, t in enumerate(cfg.get("topics") or [], 1)
+            if isinstance(t, dict) and isinstance(t.get("exercises"), str)}
+
+
+def exercise_summary(path) -> dict | None:
+    if not isinstance(path, str) or not path:
+        return None
+    parsed = exercise_file(path)
+    if parsed is None:
+        return {"path": path, "exists": False, "count": 0, "items": []}
+    return {"path": path, "exists": True, "count": len(parsed["exercises"]),
+            "items": [{"num": e["num"], "title": e["title"]} for e in parsed["exercises"]]}
+
+
+def api_exercises(q):
+    """The exercises of one topic (?topic=<id>) as parsed cards."""
+    cfg, error = course_config()
+    topic = next((t for i, t in enumerate(cfg.get("topics") or [], 1)
+                  if isinstance(t, dict) and str(t.get("id") or i) == q.get("topic")), None)
+    if topic is None:
+        return None
+    path = topic.get("exercises")
+    out = {"topic": q.get("topic"), "path": path, "exists": False, "title": "", "intro": "", "exercises": []}
+    if path:
+        parsed = exercise_file(path)
+        if parsed is not None:
+            out |= parsed | {"exists": True}
+    return out
+
+
+def api_course(q):
+    m = cur()
+    cfg, error = course_config()
+    overrides = cfg.get("materials") if isinstance(cfg.get("materials"), dict) else {}
+
+    materials = []
+    for p in walk_all({".pdf"}):
+        r = rel(p)
+        kind, num, title = classify_material(p)
+        o = overrides.get(r) or overrides.get(p.name) or {}
+        kind = o.get("kind", kind) if o.get("kind") in KIND_ORDER else kind
+        st = p.stat()
+        materials.append({"path": r, "name": p.name, "kind": kind, "num": o.get("num", num),
+                          "title": o.get("title", title), "size": st.st_size, "mtime": st.st_mtime})
+    materials.sort(key=lambda x: (KIND_ORDER.index(x["kind"]), x["num"] if x["num"] is not None else 9999, x["name"].lower()))
+
+    topics = []
+    for i, t in enumerate(cfg.get("topics") or [], 1):
+        if not isinstance(t, dict):
+            continue
+        topics.append({
+            "id": str(t.get("id") or i), "title": t.get("title") or f"Topic {i}",
+            "status": t.get("status") if t.get("status") in TOPIC_STATUS else "todo",
+            "goal": t.get("goal") or "", "focus": [str(x) for x in t.get("focus") or []],
+            "lecture": link_info(t.get("lecture")),
+            "tasks": [{"label": x.get("label") or x.get("path"), "page": x.get("page"), **(link_info(x.get("path")) or {})}
+                      for x in t.get("tasks") or [] if isinstance(x, dict)],
+            "notes": [note_link(n) for n in t.get("notes") or [] if isinstance(n, str)],
+            "exercises": exercise_summary(t.get("exercises")),
+        })
+
+    notes = sorted(({"path": rel(p), "title": md_title(p), "mtime": p.stat().st_mtime} for p in walk_all({".md"})),
+                   key=lambda n: n["path"])
+    return {"module": m.info(), "title": cfg.get("title") or m.name, "subtitle": cfg.get("subtitle") or "",
+            "exam_date": cfg.get("exam_date"), "course_file": COURSE_FILE if (m.root / COURSE_FILE).exists() else None,
+            "error": error, "topics": topics, "progress": course_progress(topics),
+            "materials": materials, "kinds": KIND_ORDER, "notes": notes}
+
+
+def module_summary(m: Module) -> dict:
+    """Short card text for the start page, cheap to compute for every module."""
+    _ctx.module = m
+    out = m.info()
+    try:
+        if m.type == "course":
+            cfg, _ = course_config()
+            topics = [t for t in cfg.get("topics") or [] if isinstance(t, dict)]
+            out |= {"title": cfg.get("title") or m.name, "subtitle": cfg.get("subtitle") or "",
+                    "progress": course_progress(topics), "exam_date": cfg.get("exam_date")}
+        else:
+            readme = m.repo / "README.md"
+            out |= {"title": md_title(readme) if readme.exists() else m.name,
+                    "subtitle": first_paragraph(readme) if readme.exists() else ""}
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+    return out
+
+
+# ---------------------------------------------------------------- notes on files (the only thing the server writes)
+NOTE_MAX = 500_000
+FRONT_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.S)
+BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*#^\[\]\x00-\x1f]')
+
+
+def split_front(text: str) -> tuple[dict, str]:
+    """YAML-ish front matter (key: value lines) and the body of a note."""
+    m = FRONT_RE.match(text)
+    if not m:
+        return {}, text
+    meta = {}
+    for line in m.group(1).splitlines():
+        k, _, v = line.partition(":")
+        v = v.strip()
+        if v.startswith('"'):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                pass
+        meta[k.strip()] = v
+    return meta, text[m.end():]
+
+
+def vault_of(folder: Path) -> Path | None:
+    """The Obsidian vault (folder with a .obsidian directory) that contains `folder`."""
+    for p in [folder, *folder.parents]:
+        if (p / ".obsidian").is_dir():
+            return p
+    return None
+
+
+def note_path(source: str) -> Path:
+    """The note file for a module path: materials/lecture01.pdf -> <notes_dir>/lecture01.md.
+    The mount name is dropped and sub folders are joined with " - "; if that name already belongs to
+    another source, the file extension is added: "lecture01 (pdf).md"."""
+    m = cur()
+    parts = source.split("/")
+    if parts[0] in m.mounts and len(parts) > 1:
+        parts = parts[1:]
+    stem = " - ".join(parts[:-1] + [Path(parts[-1]).stem])
+    stem = BAD_NAME_CHARS.sub("-", stem).strip(" .") or "note"
+    for name in (stem, f"{stem} ({Path(parts[-1]).suffix.lstrip('.') or 'file'})"):
+        p = m.notes_dir / f"{name}.md"
+        if not p.exists() or split_front(p.read_text(encoding="utf-8", errors="replace"))[0].get("source") == source:
+            return p
+    return m.notes_dir / f"{stem} ({abs(hash(source)) % 10000}).md"
+
+
+def note_info(source: str, p: Path) -> dict:
+    vault = vault_of(cur().notes_dir)
+    out = {"enabled": True, "path": source, "file": str(p), "exists": p.exists(), "text": "", "mtime": None,
+           "folder": str(cur().notes_dir), "vault": vault.name if vault else None, "obsidian": None}
+    if vault:
+        inner = p.relative_to(vault).with_suffix("").as_posix()
+        out["obsidian"] = f"obsidian://open?vault={quote(vault.name, safe='')}&file={quote(inner, safe='')}"
+    if p.exists():
+        out["text"] = split_front(p.read_text(encoding="utf-8", errors="replace"))[1].lstrip("\n")
+        out["mtime"] = p.stat().st_mtime
+    return out
+
+
+def api_note(q):
+    """The note for one file (?path=...)."""
+    if not cur().notes_dir:
+        return {"enabled": False}
+    src = safe_path(q.get("path", ""))
+    if not src or not src.is_file():
+        return None
+    source = rel(src)
+    return note_info(source, note_path(source))
+
+
+def api_notes(q):
+    """Module paths that have a note, for the little marks in file lists."""
+    d = cur().notes_dir
+    if not d or not d.is_dir():
+        return {"enabled": bool(d), "sources": []}
+    sources = []
+    for p in sorted(d.glob("*.md")):
+        meta, body = split_front(p.read_text(encoding="utf-8", errors="replace"))
+        body = re.sub(r"\A\s*# Notes:[^\n]*\n?", "", body)  # the header alone is not a note
+        if meta.get("source") and meta.get("module") == cur().id and body.strip():
+            sources.append(meta["source"])
+    return {"enabled": True, "sources": sources}
+
+
+def save_note(data: dict) -> tuple[int, dict]:
+    m = cur()
+    if not m.notes_dir:
+        return 400, {"error": "Notes are off for this module. Add \"notes_dir\" to it in config.json."}
+    src = safe_path(str(data.get("path") or ""))
+    text = data.get("text")
+    if not src or not src.is_file() or not isinstance(text, str):
+        return 400, {"error": "The note needs the path of an existing file and its text."}
+    if len(text) > NOTE_MAX:
+        return 413, {"error": "The note is too long."}
+    source = rel(src)
+    p = note_path(source)
+    if p.resolve().parent != m.notes_dir.resolve():
+        return 400, {"error": "Invalid note name."}
+    base = data.get("base_mtime")
+    if p.exists() and base is not None and abs(p.stat().st_mtime - float(base)) > 0.001:
+        return 409, {"error": "This note was changed somewhere else (for example in Obsidian).", **note_info(source, p)}
+    if not p.exists() and not text.strip():
+        return 200, note_info(source, p)
+    if not m.notes_dir.parent.is_dir():
+        return 400, {"error": f"The folder {m.notes_dir.parent} does not exist. Check \"notes_dir\" in config.json."}
+    m.notes_dir.mkdir(exist_ok=True)
+    title = md_title_text(source)
+    front = (f"---\nsource: {json.dumps(source)}\nmodule: {m.id}\n"
+             f"updated: {time.strftime('%Y-%m-%dT%H:%M')}\ntags: [taskboard]\n---\n")
+    body = text.strip("\n")
+    content = front + (body if body.startswith("# ") else f"# Notes: {title}\n\n{body}" if body else f"# Notes: {title}\n") + "\n"
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8", newline="\n")
+    os.replace(tmp, p)
+    return 200, note_info(source, p)
+
+
+def md_title_text(source: str) -> str:
+    """A readable title for a note header: the material title from course.json, else the file name."""
+    cfg, _ = course_config() if cur().type == "course" else ({}, None)
+    o = (cfg.get("materials") or {}).get(source) if isinstance(cfg.get("materials"), dict) else None
+    if isinstance(o, dict) and o.get("title"):
+        return o["title"]
+    return classify_material(Path(source))[2] if source.lower().endswith(".pdf") else Path(source).name
+
+
 API = {"overview": api_overview, "docs": api_docs, "tree": api_tree, "file": api_file, "search": api_search,
        "datasets": api_datasets, "pairs": api_pairs, "pair": api_pair, "runs": api_runs,
-       "run_pairs": api_run_pairs, "pairing": api_pairing}
+       "run_pairs": api_run_pairs, "pairing": api_pairing, "course": api_course, "exercises": api_exercises,
+       "note": api_note, "notes": api_notes}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -608,21 +1065,35 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):  # noqa: N802
+        """URLs: /<module>/ (page), /<module>/api/<name>, /<module>/raw/<path>, /api/modules (start page).
+        /api/<name> and /raw/<path> without a module go to the first module (older bookmarks)."""
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         try:
-            if u.path.startswith("/api/"):
-                fn = API.get(u.path[5:])
+            if u.path == "/api/modules":
+                return self.send_json({"modules": [module_summary(m) for m in MODULES.values()]})
+            head, slash, sub = u.path.lstrip("/").partition("/")
+            if head in MODULES:
+                if not slash:  # /ml1 → /ml1/ so relative api/ and raw/ links resolve inside the module
+                    self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                    self.send_header("Location", f"/{head}/" + (f"?{u.query}" if u.query else ""))
+                    self.end_headers()
+                    return
+                _ctx.module, path = MODULES[head], "/" + sub
+            else:
+                _ctx.module, path = next(iter(MODULES.values())), u.path
+            if path.startswith("/api/"):
+                fn = API.get(path[5:])
                 if not fn:
                     return self.send_json({"error": "unknown endpoint"}, 404)
                 res = fn(q)
                 return self.send_json(res) if res is not None else self.send_json({"error": "not found"}, 404)
-            if u.path.startswith("/raw/"):
-                p = safe_path(u.path[5:])
+            if path.startswith("/raw/"):
+                p = safe_path(path[5:])
                 if not p or not p.is_file():
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self.send_file(p)
-            name = u.path.lstrip("/") or "index.html"
+            name = path.lstrip("/") or "index.html"
             p = (STATIC / name).resolve()
             if p.is_file() and STATIC in p.parents:
                 return self.send_file(p)
@@ -634,6 +1105,42 @@ class Handler(SimpleHTTPRequestHandler):
             traceback.print_exc()
             self.send_json({"error": str(e)}, 500)
 
+    def local_request_ok(self) -> bool:
+        """Writes only from this site: the Host must be this server (no DNS rebinding), a sent Origin must match,
+        and the custom header plus JSON body force a CORS preflight, which this server never grants."""
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if self.headers.get("Host", "") not in allowed:
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin not in {f"http://{h}" for h in allowed}:
+            return False
+        return (self.headers.get("X-TaskDashboard") == "1"
+                and self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json")
+
+    def do_POST(self):  # noqa: N802
+        """POST /<module>/api/note {path, text, base_mtime}: save the note on a file."""
+        u = urlparse(self.path)
+        try:
+            head, _, sub = u.path.lstrip("/").partition("/")
+            if head not in MODULES or sub != "api/note":
+                return self.send_json({"error": "unknown endpoint"}, 404)
+            if not self.local_request_ok():
+                return self.send_json({"error": "forbidden"}, 403)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > NOTE_MAX + 20_000:
+                return self.send_json({"error": "The note is too long."}, 413)
+            data = json.loads(self.rfile.read(length) or b"{}")
+            _ctx.module = MODULES[head]
+            status, res = save_note(data if isinstance(data, dict) else {})
+            return self.send_json(res, status)
+        except (ValueError, json.JSONDecodeError):
+            return self.send_json({"error": "The request body must be JSON."}, 400)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            return self.send_json({"error": str(e)}, 500)
+
 
 def find_repo(root: Path) -> Path:
     """The git repo that holds the project's docs: root itself, or the first child repo with a README."""
@@ -643,25 +1150,94 @@ def find_repo(root: Path) -> Path:
     return next((c for c in kids if (c / "README.md").exists()), kids[0] if kids else root)
 
 
+def slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")[:32]
+    return s if MODULE_ID_RE.match(s or "") and s not in RESERVED_IDS else "project"
+
+
+def build_module(spec: dict, where: str) -> Module:
+    """One module from a config entry; raises ValueError with a readable message."""
+    root = spec.get("root")
+    if not root:
+        raise ValueError(f"{where}: \"root\" is missing")
+    root_p = expand(root)
+    if not root_p.is_dir():
+        raise ValueError(f"{where}: root folder not found: {root_p}")
+    mid = str(spec.get("id") or slug(root_p.name))
+    if not MODULE_ID_RE.match(mid) or mid in RESERVED_IDS:
+        raise ValueError(f"{where}: id \"{mid}\" must be lowercase letters, digits, - or _ (and not {sorted(RESERVED_IDS)})")
+    mtype = spec.get("type", "project")
+    if mtype not in MODULE_TYPES:
+        raise ValueError(f"{where}: type \"{mtype}\" must be one of {MODULE_TYPES}")
+    mounts = {}
+    for name, folder in (spec.get("mounts") or {}).items():
+        if not re.match(r"^[\w.-]+$", name):
+            raise ValueError(f"{where}: mount name \"{name}\" must be a single folder name")
+        p = expand(folder)
+        if p.is_dir():
+            mounts[name] = p
+        else:  # e.g. Google Drive not running: keep the module, skip the mount
+            print(f"warning: {where}: mount \"{name}\" skipped, folder not found: {p}", file=sys.stderr)
+    notes_dir = None
+    if spec.get("notes_dir"):
+        notes_dir = expand(spec["notes_dir"])
+        if not notes_dir.parent.is_dir():  # created on the first save, but its parent must exist
+            print(f"warning: {where}: notes are off, folder not found: {notes_dir.parent}", file=sys.stderr)
+            notes_dir = None
+    return Module(mid, spec.get("name") or root_p.name, mtype, root_p,
+                  repo=expand(spec["repo"]) if spec.get("repo") else None, mounts=mounts,
+                  description=spec.get("description") or "", notes_dir=notes_dir)
+
+
+def load_modules(cfg: dict, a) -> dict[str, Module]:
+    if a.root:  # command line wins: show just that folder
+        specs = [{"root": a.root, "repo": a.repo, "type": a.type, "id": a.id}]
+    elif isinstance(cfg.get("modules"), list):
+        specs = cfg["modules"]
+    elif cfg.get("root"):  # old single-project config
+        specs = [{"root": cfg["root"], "repo": cfg.get("repo"), "type": "project"}]
+    else:
+        specs = [{"root": str(Path.cwd()), "type": "project"}]
+    out: dict[str, Module] = {}
+    for i, spec in enumerate(specs, 1):
+        where = f"module {i}" + (f" ({spec.get('id')})" if isinstance(spec, dict) and spec.get("id") else "")
+        try:
+            if not isinstance(spec, dict):
+                raise ValueError(f"{where}: must be a JSON object")
+            m = build_module(spec, where)
+            if m.id in out:
+                raise ValueError(f"{where}: id \"{m.id}\" is used twice")
+            out[m.id] = m
+        except ValueError as e:
+            print(f"warning: {e}; module skipped", file=sys.stderr)
+    return out
+
+
 def main():
-    global ROOT, REPO
+    global MODULES
     cfg = {}
     if CONFIG.exists():
         try:
-            cfg = json.loads(CONFIG.read_text())
+            cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
         except Exception as e:  # noqa: BLE001
             print(f"config.json ignored: {e}", file=sys.stderr)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=int(os.environ.get("SITE_PORT", cfg.get("port", 8765))))
-    ap.add_argument("--root", default=cfg.get("root"), help="project folder to show (default: config.json, else the current folder)")
-    ap.add_argument("--repo", default=cfg.get("repo"), help="git repo inside the root (default: found automatically)")
+    ap.add_argument("--root", help="show only this folder (overrides the modules in config.json)")
+    ap.add_argument("--repo", help="with --root: git repo inside the root (default: found automatically)")
+    ap.add_argument("--type", default="project", choices=MODULE_TYPES, help="with --root: module type")
+    ap.add_argument("--id", help="with --root: module id used in the URL (default: from the folder name)")
     a = ap.parse_args()
-    ROOT = Path(os.path.expanduser(a.root)).resolve() if a.root else Path.cwd().resolve()
-    if not ROOT.is_dir():
-        sys.exit(f"Root folder not found: {ROOT}")
-    REPO = Path(os.path.expanduser(a.repo)).resolve() if a.repo else find_repo(ROOT)
+    MODULES = load_modules(cfg, a)
+    if not MODULES:
+        sys.exit("No usable module: check config.json (see config.example.json).")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"TaskDashboard: http://127.0.0.1:{a.port}  (root: {ROOT}, repo: {REPO})", flush=True)
+    print(f"TaskDashboard: http://127.0.0.1:{a.port}", flush=True)
+    for m in MODULES.values():
+        extra = "".join(f", {k} -> {v}" for k, v in m.mounts.items())
+        print(f"  /{m.id}/  {m.name} ({m.type}): {m.root}{extra}", flush=True)
+        if m.notes_dir:
+            print(f"         notes -> {m.notes_dir}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
