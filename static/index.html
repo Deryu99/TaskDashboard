@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TaskDashboard</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%234f46e5'/><path d='M9 11h8M9 16h14M9 21h10' stroke='white' stroke-width='2.6' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <button class="menu" id="menuBtn" aria-label="Menu">☰</button>
+  <a class="brand" href="#/"><span class="logo"></span><span id="brandName">TaskDashboard</span></a>
+  <nav id="nav">
+    <a href="#/" data-r="">Overview</a>
+    <a href="#/docs" data-r="docs">Docs</a>
+    <a href="#/data" data-r="data">Data</a>
+    <a href="#/experiments" data-r="experiments">Experiments</a>
+    <a href="#/pairing" data-r="pairing">Pairing</a>
+    <a href="#/files" data-r="files">Files</a>
+  </nav>
+  <form class="gsearch" id="gsearch"><input id="gq" type="search" placeholder="Search docs…  ( / )" autocomplete="off"></form>
+</header>
+<main id="app"><div class="loading">Loading…</div></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
