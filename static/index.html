@@ -27,6 +27,10 @@
       if (fs) {
         document.documentElement.style.fontSize = fs + "%";
       }
+      var sp = localStorage.getItem("taskdashboard:spacing");
+      if (sp === "compact" || sp === "tight") {
+        document.documentElement.setAttribute("data-spacing", sp);
+      }
     } catch(e) {}
   })();
 </script>
@@ -43,6 +47,10 @@
     <button type="button" class="font-size-val" id="fontReset" title="Click to reset font size (100%)" aria-label="Reset font size">100%</button>
     <button type="button" class="font-size-btn" id="fontInc" title="Increase font size (A+)" aria-label="Increase font size">A+</button>
   </div>
+  <button class="density-toggle" id="densityToggle" type="button" title="Line spacing: Normal (click to change)" aria-label="Toggle line spacing">
+    <span class="density-icon" aria-hidden="true">⇕</span>
+    <span class="density-label" id="densityLabel">Normal</span>
+  </button>
   <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
     <span class="theme-icon" id="themeIcon">☀️</span>
     <span class="theme-label" id="themeLabel">Theme</span>

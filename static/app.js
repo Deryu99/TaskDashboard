@@ -912,6 +912,45 @@ function initFontSize() {
   });
 }
 
+const SPACING_LEVELS = ["normal", "compact", "tight"];
+const SPACING_LABELS = { normal: "Normal", compact: "Compact", tight: "Tight" };
+
+function initSpacing() {
+  const btn = document.getElementById("densityToggle");
+  const label = document.getElementById("densityLabel");
+
+  function getPreferredSpacing() {
+    const s = localStorage.getItem("taskdashboard:spacing");
+    return (s === "compact" || s === "tight") ? s : "normal";
+  }
+
+  function applySpacing(sp) {
+    if (sp === "normal") {
+      document.documentElement.removeAttribute("data-spacing");
+      localStorage.removeItem("taskdashboard:spacing");
+    } else {
+      document.documentElement.setAttribute("data-spacing", sp);
+      localStorage.setItem("taskdashboard:spacing", sp);
+    }
+    if (label) label.textContent = SPACING_LABELS[sp] || "Normal";
+    if (btn) {
+      btn.classList.toggle("is-active", sp !== "normal");
+      const nextIdx = (SPACING_LEVELS.indexOf(sp) + 1) % SPACING_LEVELS.length;
+      const nextName = SPACING_LABELS[SPACING_LEVELS[nextIdx]];
+      btn.title = `Line spacing: ${SPACING_LABELS[sp]} (click for ${nextName})`;
+      btn.setAttribute("aria-label", `Line spacing: ${SPACING_LABELS[sp]}`);
+    }
+  }
+
+  applySpacing(getPreferredSpacing());
+
+  btn?.addEventListener("click", () => {
+    const cur = getPreferredSpacing();
+    const nextIdx = (SPACING_LEVELS.indexOf(cur) + 1) % SPACING_LEVELS.length;
+    applySpacing(SPACING_LEVELS[nextIdx]);
+  });
+}
+
 document.addEventListener("click", (e) => {
   const sp = e.target.closest(".task-subpart");
   if (!sp || e.target.closest("a, button, input, .term-lookup, .mc-option")) return;
@@ -922,6 +961,7 @@ let REPO_PREFIX = "";
 async function init() {
   initTheme();
   initFontSize();
+  initSpacing();
   try { MODULES = (await (await fetch("/api/modules")).json()).modules || []; } catch (e) { MODULES = []; }
   MOD = MODULES.find((m) => m.id === MID) || null;
   if (!MOD && location.hash.length > 2 && MODULES.length) {  // old bookmark like /#/docs/x: open it in the first module
