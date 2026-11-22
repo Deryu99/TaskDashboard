@@ -963,12 +963,190 @@ document.addEventListener("click", (e) => {
   sp.classList.toggle("is-active-subpart");
 });
 
+function toggleShortcutsModal(open) {
+  const modal = document.getElementById("shortcutsModal");
+  if (!modal) return;
+  const isHidden = modal.style.display === "none";
+  const shouldOpen = open !== undefined ? open : isHidden;
+  modal.style.display = shouldOpen ? "flex" : "none";
+  if (shouldOpen) {
+    document.getElementById("shortcutsClose")?.focus();
+  }
+}
+
+function initKeyboardShortcuts() {
+  const toggleBtn = document.getElementById("shortcutsToggle");
+  const closeBtn = document.getElementById("shortcutsClose");
+  const modal = document.getElementById("shortcutsModal");
+
+  toggleBtn?.addEventListener("click", () => toggleShortcutsModal());
+  closeBtn?.addEventListener("click", () => toggleShortcutsModal(false));
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) toggleShortcutsModal(false);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const target = e.target;
+    const isEditing = target && (
+      target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.tagName === "SELECT" ||
+      target.isContentEditable
+    );
+
+    // Escape always works to close modals and drawers
+    if (e.key === "Escape") {
+      if (modal && modal.style.display !== "none") {
+        e.preventDefault();
+        toggleShortcutsModal(false);
+        return;
+      }
+      const drawer = document.getElementById("assistantDrawer");
+      if (drawer && drawer.classList.contains("open")) {
+        e.preventDefault();
+        closeAssistantDrawer();
+        return;
+      }
+      hideGlossaryPopover();
+      return;
+    }
+
+    if (isEditing) return;
+
+    // ? opens shortcuts modal
+    if (e.key === "?" || (e.shiftKey && e.key === "/")) {
+      e.preventDefault();
+      toggleShortcutsModal();
+      return;
+    }
+
+    // / focuses search (if gq exists)
+    if (e.key === "/") {
+      const gq = document.getElementById("gq");
+      if (gq && !gq.hidden) {
+        e.preventDefault();
+        gq.focus();
+        gq.select();
+        return;
+      }
+    }
+
+    // f toggles PDF width in Materials view
+    if (e.key === "f" || e.key === "F") {
+      const group = document.getElementById("pdfWidthGroup");
+      if (group) {
+        e.preventDefault();
+        const curMode = getPdfWidthMode();
+        applyPdfWidthMode(curMode === "full" ? "fit" : "full");
+        return;
+      }
+    }
+
+    // Practice-specific shortcuts
+    const { section } = parseHash();
+    if (section === "practice") {
+      // j or ArrowRight -> next exercise
+      if (e.key === "j" || e.key === "J" || e.key === "ArrowRight") {
+        const nextLink = document.querySelector('.pager a[aria-label^="Next"]') || document.querySelector('#actions a[href*="#/practice/"]');
+        if (nextLink) {
+          e.preventDefault();
+          nextLink.click();
+          return;
+        }
+      }
+
+      // k or ArrowLeft -> prev exercise
+      if (e.key === "k" || e.key === "K" || e.key === "ArrowLeft") {
+        const prevLink = document.querySelector('.pager a[aria-label^="Previous"]');
+        if (prevLink) {
+          e.preventDefault();
+          prevLink.click();
+          return;
+        }
+      }
+
+      // h -> reveal next hint
+      if (e.key === "h" || e.key === "H") {
+        const hintBtn = document.getElementById("hintBtn");
+        if (hintBtn) {
+          e.preventDefault();
+          hintBtn.click();
+          return;
+        }
+      }
+
+      // s -> show solution or check answer
+      if (e.key === "s" || e.key === "S") {
+        const ansBtn = document.getElementById("answerBtn") || document.getElementById("showSol") || document.getElementById("stuckBtn");
+        if (ansBtn) {
+          e.preventDefault();
+          ansBtn.click();
+          return;
+        }
+      }
+
+      // m -> toggle solved
+      if (e.key === "m" || e.key === "M") {
+        const solveBtn = document.getElementById("solveBtn");
+        const unsolveBtn = document.getElementById("unsolveBtn");
+        if (solveBtn) {
+          e.preventDefault();
+          solveBtn.click();
+          return;
+        } else if (unsolveBtn) {
+          e.preventDefault();
+          unsolveBtn.click();
+          return;
+        }
+      }
+
+      // 1, 2, 3 -> spaced repetition ratings
+      if (e.key === "1") {
+        const hardBtn = document.getElementById("rateHard");
+        if (hardBtn) {
+          e.preventDefault();
+          hardBtn.click();
+          return;
+        }
+      }
+      if (e.key === "2") {
+        const medBtn = document.getElementById("rateMed");
+        if (medBtn) {
+          e.preventDefault();
+          medBtn.click();
+          return;
+        }
+      }
+      if (e.key === "3") {
+        const easyBtn = document.getElementById("rateEasy");
+        if (easyBtn) {
+          e.preventDefault();
+          easyBtn.click();
+          return;
+        }
+      }
+
+      // r -> focus reasoning box
+      if (e.key === "r" || e.key === "R") {
+        const rInput = document.getElementById("reasoningInput");
+        if (rInput) {
+          e.preventDefault();
+          rInput.focus();
+          return;
+        }
+      }
+    }
+  });
+}
+
 let REPO_PREFIX = "";
 async function init() {
   initTheme();
   initFontSize();
   initSpacing();
   initAssistant();
+  initProgressFromCache();
+  initKeyboardShortcuts();
   try { MODULES = (await (await fetch("/api/modules")).json()).modules || []; } catch (e) { MODULES = []; }
   MOD = MODULES.find((m) => m.id === MID) || null;
   if (!MOD && location.hash.length > 2 && MODULES.length) {  // old bookmark like /#/docs/x: open it in the first module
@@ -1936,10 +2114,197 @@ const TYPE_LABEL = { sheet: "From an exercise sheet", exam: "From an old exam", 
 const pdfHref = (path, page) => `#/materials/${path}${page ? "?page=" + enc(page) : ""}`;
 const missing = (x) => (x && !x.exists ? ' <span class="badge pill-warn" title="This file was not found">missing</span>' : "");
 
-/* Solved exercises are remembered in this browser only, per module. */
-const solvedKey = () => `taskdashboard:${MOD.id}:solved`;
-function loadSolved() { try { return new Set(JSON.parse(localStorage.getItem(solvedKey()) || "[]")); } catch (e) { return new Set(); } }
-function saveSolved(set) { try { localStorage.setItem(solvedKey(), JSON.stringify([...set])); } catch (e) { /* storage blocked: progress is not kept */ } }
+/* Solved exercises and spaced repetition progress, synced via progress.json and cached in localStorage. */
+let PROGRESS = {
+  solved: new Set(),
+  reviews: {}
+};
+
+const progressKey = () => `taskdashboard:${MOD?.id || "default"}:progress`;
+const solvedKey = () => `taskdashboard:${MOD?.id || "default"}:solved`;
+
+function initProgressFromCache() {
+  try {
+    const raw = localStorage.getItem(progressKey());
+    if (raw) {
+      const data = JSON.parse(raw);
+      PROGRESS.solved = new Set(data.solved || []);
+      PROGRESS.reviews = data.reviews || {};
+    } else {
+      const legacy = localStorage.getItem(solvedKey());
+      if (legacy) PROGRESS.solved = new Set(JSON.parse(legacy) || []);
+    }
+  } catch (e) {}
+}
+
+async function fetchAndSyncProgress() {
+  if (!MOD) return;
+  initProgressFromCache();
+  try {
+    const data = await api("progress", {}, { fresh: true });
+    if (data && Array.isArray(data.solved)) {
+      const serverSolved = new Set(data.solved);
+      const serverReviews = data.reviews || {};
+      let changed = false;
+
+      PROGRESS.solved.forEach(k => {
+        if (!serverSolved.has(k)) {
+          serverSolved.add(k);
+          changed = true;
+        }
+      });
+
+      Object.keys(PROGRESS.reviews).forEach(k => {
+        const localRev = PROGRESS.reviews[k];
+        const serverRev = serverReviews[k];
+        if (!serverRev || (localRev.last_reviewed && localRev.last_reviewed > (serverRev.last_reviewed || ""))) {
+          serverReviews[k] = localRev;
+          changed = true;
+        }
+      });
+
+      PROGRESS.solved = serverSolved;
+      PROGRESS.reviews = serverReviews;
+      saveProgressToLocal();
+
+      if (changed) {
+        await postProgressToServer({
+          action: "sync",
+          solved: [...PROGRESS.solved],
+          reviews: PROGRESS.reviews
+        });
+      }
+    }
+  } catch (e) {}
+}
+
+function saveProgressToLocal() {
+  try {
+    localStorage.setItem(progressKey(), JSON.stringify({
+      solved: [...PROGRESS.solved],
+      reviews: PROGRESS.reviews
+    }));
+    localStorage.setItem(solvedKey(), JSON.stringify([...PROGRESS.solved]));
+  } catch (e) {}
+}
+
+async function postProgressToServer(payload) {
+  if (!MOD) return;
+  try {
+    await fetch(MOD ? `/${MOD.id}/api/progress` : "api/progress", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-TaskDashboard": "1" },
+      body: JSON.stringify(payload)
+    });
+  } catch (e) {}
+}
+
+function loadSolved() {
+  return PROGRESS.solved;
+}
+
+function saveSolved(set) {
+  PROGRESS.solved = set;
+  saveProgressToLocal();
+  postProgressToServer({ action: "save", solved: [...set] });
+}
+
+async function markSolved(key) {
+  PROGRESS.solved.add(key);
+  saveProgressToLocal();
+  await postProgressToServer({ action: "solve", solved: [key] });
+}
+
+async function markUnsolved(key) {
+  PROGRESS.solved.delete(key);
+  delete PROGRESS.reviews[key];
+  saveProgressToLocal();
+  await postProgressToServer({ action: "unsolve", unsolve_key: key });
+}
+
+function getLocalDateStr(d = new Date()) {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function calculateNextReview(key, level) {
+  const normLevel = (level === "medium" || level === "med") ? "med" : level;
+  const intervals = { hard: 1, med: 3, easy: 7 };
+  const prevReview = PROGRESS.reviews[key];
+  let days = intervals[normLevel] || 3;
+  let reps = (prevReview?.repetitions || 0) + 1;
+
+  if (prevReview && normLevel === "easy") {
+    days = Math.min(60, Math.round((prevReview.interval_days || 7) * 2));
+  } else if (prevReview && normLevel === "hard") {
+    days = 1;
+    reps = 1;
+  }
+
+  const now = new Date();
+  const dueDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const dueStr = getLocalDateStr(dueDate);
+
+  return {
+    level: normLevel,
+    rating: normLevel,
+    interval_days: days,
+    last_reviewed: now.toISOString(),
+    due_date: dueStr,
+    repetitions: reps
+  };
+}
+
+async function saveReviewRating(key, level) {
+  const review = calculateNextReview(key, level);
+  PROGRESS.solved.add(key);
+  PROGRESS.reviews[key] = review;
+  saveProgressToLocal();
+  await postProgressToServer({
+    action: "review",
+    solved: [key],
+    reviews: { [key]: review }
+  });
+  return review;
+}
+
+function isExerciseDue(key) {
+  const rev = PROGRESS.reviews[key];
+  if (!rev || !rev.due_date) return false;
+  const today = getLocalDateStr();
+  return rev.due_date <= today;
+}
+
+function formatDueRelative(dateStr) {
+  if (!dateStr) return "";
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const target = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((target - today) / 86400000);
+  if (diffDays < 0) return `${Math.abs(diffDays)}d overdue`;
+  if (diffDays === 0) return "Due today";
+  if (diffDays === 1) return "Due tomorrow";
+  return `Due in ${diffDays}d`;
+}
+
+function getDueExercises(c) {
+  const list = [];
+  const today = getLocalDateStr();
+  for (const t of c.topics || []) {
+    for (const ex of t.exercises?.items || []) {
+      const key = exKey(t.id, ex.num);
+      const rev = PROGRESS.reviews[key];
+      if (rev && rev.due_date && rev.due_date <= today && PROGRESS.solved.has(key)) {
+        list.push({ topic: t, item: ex, review: rev });
+      }
+    }
+  }
+  return list;
+}
+
 const exKey = (topicId, num) => `${topicId}:${num}`;
 const exNums = (t) => (t.exercises && t.exercises.items ? t.exercises.items.map((x) => x.num) : []);
 const solvedIn = (t, solved) => exNums(t).filter((n) => solved.has(exKey(t.id, n))).length;
@@ -1970,14 +2335,41 @@ function renderInline(text) {
 /* ---------- Course: study plan ---------- */
 async function viewCourse(_, q = {}) {
   const c = await api("course");
+  await fetchAndSyncProgress();
   const solved = loadSolved();
   const next = nextExercise(c, solved);
+  const dueList = getDueExercises(c);
   const totalEx = c.topics.reduce((s, t) => s + exNums(t).length, 0);
   const doneEx = c.topics.reduce((s, t) => s + solvedIn(t, solved), 0);
   const days = c.exam_date ? daysUntil(c.exam_date) : null;
   const examLine = days == null ? "" : days > 0 ? ` The exam is in ${days} days.` : days === 0 ? " The exam is today." : "";
   const byKind = {};
   for (const m of c.materials) (byKind[m.kind] = byKind[m.kind] || []).push(m);
+
+  let srQueueHtml = "";
+  if (dueList.length > 0) {
+    srQueueHtml = `<div class="card sr-queue-card">
+      <div class="sr-queue-head">
+        <div class="row" style="gap:10px;align-items:center">
+          <span class="sr-icon" aria-hidden="true">⏰</span>
+          <div>
+            <h3 style="margin:0 0 2px">Spaced Repetition: ${dueList.length} ${dueList.length === 1 ? "exercise" : "exercises"} due for review today</h3>
+            <p class="muted small" style="margin:0">Scheduled based on your confidence ratings to reinforce long-term memory.</p>
+          </div>
+        </div>
+        <a class="btn primary" href="#/practice/${enc(dueList[0].topic.id)}/${enc(dueList[0].item.num)}">Start today's review (${dueList.length}) →</a>
+      </div>
+      <div class="sr-queue-items">
+        ${dueList.map(item => `
+          <a class="sr-queue-chip sr-${item.review.level}" href="#/practice/${enc(item.topic.id)}/${enc(item.item.num)}">
+            <span class="sr-chip-num">${esc(item.item.num)}</span>
+            <span class="sr-chip-title">${esc(item.item.title)}</span>
+            <span class="badge ${item.review.due_date < getLocalDateStr() ? 'pill-no' : 'pill-warn'}">${formatDueRelative(item.review.due_date)}</span>
+          </a>
+        `).join("")}
+      </div>
+    </div>`;
+  }
 
   let nextBlock;
   if (c.error) nextBlock = `<div class="next" style="border-left-color:var(--red)"><div class="what"><b class="no">The study plan could not be read</b>${esc(c.error)}. Fix <code>course.json</code> in ${esc(MOD.root)} and reload.</div></div>`;
@@ -2010,6 +2402,7 @@ async function viewCourse(_, q = {}) {
     <h1>${esc(c.title)}</h1>
     <p class="lead">${totalEx ? `${doneEx} of ${totalEx} exercises solved.` : ""} ${c.progress.done} of ${c.progress.total} topics done.${examLine}</p>
     ${nextBlock}
+    ${srQueueHtml}
     <h2>Study plan</h2>
     ${c.topics.length ? `<ol class="plan">${c.topics.map(topic).join("")}</ol>`
       : `<p class="muted">No topics yet. Add a <code>topics</code> list to <code>course.json</code> in ${esc(MOD.root)}; the TaskDashboard README shows the format.</p>`}
@@ -2166,6 +2559,7 @@ function findCorrectOption(options, solutionSections) {
 }
 
 async function viewPractice(rest, q) {
+  await fetchAndSyncProgress();
   const c = await api("course");
   const solved = loadSolved();
   const [tid, num] = rest.split("/").map((s) => s || "");
@@ -2200,9 +2594,14 @@ async function viewPractice(rest, q) {
         const open = railOpen[t.id] ?? (t.id === topic.id);
         return `<details class="${topicClass(c, t)}" data-topic="${esc(t.id)}" ${open ? "open" : ""}>
           <summary><span class="tchip">${esc(t.id)}</span><span class="name">${esc(t.title)}</span><span class="c">${items.length ? `${solvedIn(t, solved)}/${items.length}` : "–"}</span></summary>
-          ${items.length ? `<ol>${items.map((e) => { const on = t.id === topic.id && ex && e.num === ex.num, done = solved.has(exKey(t.id, e.num));
+          ${items.length ? `<ol>${items.map((e) => {
+            const eKey = exKey(t.id, e.num);
+            const on = t.id === topic.id && ex && e.num === ex.num;
+            const done = solved.has(eKey);
+            const due = isExerciseDue(eKey);
             return `<li><a href="#/practice/${enc(t.id)}/${enc(e.num)}" title="${esc(e.num + " " + e.title)}" class="${on ? "on" : ""}" ${on ? 'aria-current="page"' : ""}>
-            <span class="tick">${done ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : ""}</span><span class="num">${esc(e.num)}</span><span class="tt">${esc(e.title)}</span></a></li>`; }).join("")}</ol>`
+            <span class="tick">${done ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : ""}${due ? '<span class="due-tick" title="Due for spaced repetition review today">⏰</span>' : ""}</span><span class="num">${esc(e.num)}</span><span class="tt">${esc(e.title)}</span></a></li>`;
+          }).join("")}</ol>`
             : `<p class="muted small" style="margin:4px 10px 8px 36px">No exercises yet.</p>`}
         </details>`;
       }).join("")}</div>
@@ -2262,9 +2661,24 @@ async function viewPractice(rest, q) {
     topic_title: topic.title
   };
 
+  const getMetaHtml = () => {
+    const isSolved = loadSolved().has(key);
+    const curRev = PROGRESS.reviews[key];
+    const isDue = isExerciseDue(key);
+    let revBadge = "";
+    if (curRev) {
+      const lvl = curRev.rating || curRev.level || "med";
+      const dueStr = formatDueRelative(curRev.due_date);
+      revBadge = `<span class="badge sr-level-badge sr-${lvl}" title="Next review: ${curRev.due_date || 'N/A'}, Interval: ${curRev.interval_days || 1}d">Repetition ${curRev.repetitions || 1} (${lvl.toUpperCase()}) • ${dueStr}</span>`;
+    }
+    const dueBadge = isDue ? `<span class="badge pill-warn sr-due-badge" title="Due for spaced repetition review today">⏰ Due for review</span>` : "";
+    const solvedBadge = isSolved ? `<span class="solved-mark">✓ Solved</span>` : "";
+    return `${meta}${solvedBadge}${dueBadge}${revBadge}`;
+  };
+
   $app.innerHTML = shell(`
     <div class="ex-head"><h1 id="exTitle"><span class="exnum">${esc(ex.num)}</span>${esc(ex.title)}</h1></div>
-    <div class="ex-meta">${meta}${solved.has(key) ? '<span class="solved-mark">✓ Solved</span>' : ""}</div>
+    <div class="ex-meta" id="exMeta">${getMetaHtml()}</div>
     <div id="taskArea"></div>
     ${related.length ? `<section class="related" aria-labelledby="relTitle"><h2 id="relTitle">Stuck? Look here before the hints</h2>${relatedList(related)}</section>` : ""}
     <div id="revealed" aria-live="polite"></div>
@@ -2448,18 +2862,48 @@ Please evaluate my reasoning:
 
     let primary = "";
     if (solutionShown) {
-      primary = !isSolved ? `<button class="btn primary" id="solveBtn">Mark as solved</button>`
-        : (nxt ? `<a class="btn primary" href="${go(nxt)}">Next exercise</a>`
-          : nextTopic ? `<a class="btn primary" href="#/practice/${enc(nextTopic.id)}">Go to topic ${esc(nextTopic.id)}</a>` : `<a class="btn primary" href="#/">Back to the study plan</a>`)
-          + `<button class="btn quiet" id="unsolveBtn">Mark as not solved</button>`;
+      const curRev = PROGRESS.reviews[key];
+      const curRating = curRev ? (curRev.rating || curRev.level) : null;
+      const ratingHtml = `
+        <div class="sr-rating-container" id="srRatingContainer">
+          <div class="sr-rating-prompt">
+            <span>🧠 How well did you understand this solution? Rate for spaced repetition:</span>
+            ${curRev ? `<span class="muted small">(Interval: ${curRev.interval_days || 1}d, ${formatDueRelative(curRev.due_date)})</span>` : ""}
+          </div>
+          <div class="sr-btn-group">
+            <button type="button" class="sr-btn sr-hard ${curRating === 'hard' ? 'is-selected' : ''}" id="rateHard" title="Need review soon (Press 1)">
+              🔴 Hard <span class="muted small">(1d)</span>
+            </button>
+            <button type="button" class="sr-btn sr-med ${curRating === 'med' ? 'is-selected' : ''}" id="rateMed" title="Understood with effort (Press 2)">
+              🟡 Medium <span class="muted small">(3d)</span>
+            </button>
+            <button type="button" class="sr-btn sr-easy ${curRating === 'easy' ? 'is-selected' : ''}" id="rateEasy" title="Solved effortlessly (Press 3)">
+              🟢 Easy <span class="muted small">(7d)</span>
+            </button>
+          </div>
+        </div>
+      `;
+
+      primary = `
+        ${ratingHtml}
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+          ${!isSolved ? `<button class="btn primary" id="solveBtn">Mark as solved (m)</button>` : ""}
+          ${nxt ? `<a class="btn primary" href="${go(nxt)}">Next exercise (j)</a>`
+            : nextTopic ? `<a class="btn primary" href="#/practice/${enc(nextTopic.id)}">Go to topic ${esc(nextTopic.id)}</a>` : `<a class="btn primary" href="#/">Back to the study plan</a>`}
+          ${isSolved ? `<button class="btn quiet" id="unsolveBtn">Mark as not solved</button>` : ""}
+        </div>
+      `;
     } else if (!pausing) {
-      if (shown < hints.length) primary = `<button class="btn primary" id="hintBtn">Show ${esc(hints[shown].title.toLowerCase())}</button>`;
+      if (shown < hints.length) primary = `<button class="btn primary" id="hintBtn">Show ${esc(hints[shown].title.toLowerCase())} (h)</button>`;
       else if (after.length) primary = `<button class="btn primary" id="stuckBtn">I'm still stuck</button>`;
-      if (after.length) primary += `<button class="btn quiet" id="answerBtn" title="Shows the solution so you can compare it with your answer">Check my answer</button>`;
+      if (after.length) primary += `<button class="btn quiet" id="answerBtn" title="Shows the solution so you can compare it with your answer">Check my answer (s)</button>`;
     }
-    document.getElementById("actions").innerHTML = `${primary}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task">✦ Ask AI Tutor</button><span class="pager">
-      ${prev ? `<a class="btn" href="${go(prev)}" aria-label="Previous exercise, ${esc(prev.num)}">Previous</a>` : ""}
-      ${nxt ? `<a class="btn" href="${go(nxt)}" aria-label="Next exercise, ${esc(nxt.num)}">Next</a>` : ""}</span>`;
+    document.getElementById("actions").innerHTML = `${primary}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task (Ctrl+J)">✦ Ask AI Tutor</button><span class="pager">
+      ${prev ? `<a class="btn" href="${go(prev)}" aria-label="Previous exercise, ${esc(prev.num)}">Previous (k)</a>` : ""}
+      ${nxt ? `<a class="btn" href="${go(nxt)}" aria-label="Next exercise, ${esc(nxt.num)}">Next (j)</a>` : ""}</span>`;
+
+    const metaEl = document.getElementById("exMeta");
+    if (metaEl) metaEl.innerHTML = getMetaHtml();
 
     const focusLast = (sel) => {
       const el = [...document.querySelectorAll(sel)].pop();
@@ -2477,16 +2921,23 @@ Please evaluate my reasoning:
     const reveal = () => { pausing = false; solutionShown = true; draw(); focusLast("#revealed .reveal.solution"); };
     on("showSol", reveal);
     on("answerBtn", reveal);
-    on("solveBtn", () => { const s = loadSolved(); s.add(key); saveSolved(s); draw(); updateRail(); });
-    on("unsolveBtn", () => { const s = loadSolved(); s.delete(key); saveSolved(s); draw(); updateRail(); });
+    on("rateHard", async () => { await saveReviewRating(key, "hard"); draw(); updateRail(); });
+    on("rateMed", async () => { await saveReviewRating(key, "med"); draw(); updateRail(); });
+    on("rateEasy", async () => { await saveReviewRating(key, "easy"); draw(); updateRail(); });
+    on("solveBtn", async () => { await markSolved(key); draw(); updateRail(); });
+    on("unsolveBtn", async () => { await markUnsolved(key); draw(); updateRail(); });
   }
-  function updateRail() {  // solved marks without a full re-render, so the open solution stays open
+  function updateRail() {  // solved marks and due indicators without a full re-render
     const s = loadSolved();
+    const isDue = isExerciseDue(key);
     const a = document.querySelector(".rail a.on .tick");
-    if (a) a.innerHTML = s.has(key) ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : "";
-    const sm = document.querySelector(".ex-meta .solved-mark");
-    if (s.has(key) && !sm) document.querySelector(".ex-meta").insertAdjacentHTML("beforeend", '<span class="solved-mark">✓ Solved</span>');
-    if (!s.has(key) && sm) sm.remove();
+    if (a) {
+      const doneTick = s.has(key) ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : "";
+      const dueTick = isDue ? '<span class="due-tick" title="Due for spaced repetition review today">⏰</span>' : "";
+      a.innerHTML = `${doneTick}${dueTick}`;
+    }
+    const metaEl = document.getElementById("exMeta");
+    if (metaEl) metaEl.innerHTML = getMetaHtml();
   }
   draw();
   wireRail(topic);

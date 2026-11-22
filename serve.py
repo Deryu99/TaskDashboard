@@ -1000,6 +1000,88 @@ def api_notes(q):
     return {"enabled": True, "sources": sources}
 
 
+def get_progress_file() -> Path | None:
+    m = cur()
+    if m.root and m.root.is_dir():
+        return m.root / "progress.json"
+    if m.notes_dir and m.notes_dir.is_dir():
+        return m.notes_dir / "progress.json"
+    return None
+
+
+def api_progress(q) -> dict:
+    """Read progress and spaced repetition schedule."""
+    pf = get_progress_file()
+    if not pf or not pf.is_file():
+        return {"solved": [], "reviews": {}, "updated_at": None}
+    try:
+        data = json.loads(pf.read_text(encoding="utf-8"))
+        return {
+            "solved": data.get("solved") or [],
+            "reviews": data.get("reviews") or {},
+            "updated_at": data.get("updated_at")
+        }
+    except Exception:
+        return {"solved": [], "reviews": {}, "updated_at": None}
+
+
+def save_progress(data: dict) -> tuple[int, dict]:
+    """Save progress and spaced repetition reviews to progress.json with merge."""
+    pf = get_progress_file()
+    if not pf:
+        m = cur()
+        if m.root:
+            pf = m.root / "progress.json"
+        else:
+            return 400, {"error": "No valid root directory for progress storage."}
+
+    existing = {}
+    if pf.is_file():
+        try:
+            existing = json.loads(pf.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+
+    action = data.get("action", "save")
+    unsolve_key = data.get("unsolve_key")
+
+    merged_solved = set(existing.get("solved") or [])
+    if action == "unsolve" and unsolve_key:
+        merged_solved.discard(unsolve_key)
+    else:
+        merged_solved.update(data.get("solved") or [])
+
+    merged_reviews = dict(existing.get("reviews") or {})
+    incoming_reviews = data.get("reviews") or {}
+    for k, v in incoming_reviews.items():
+        if action == "unsolve" and k == unsolve_key:
+            continue
+        if action == "review" or k not in merged_reviews:
+            merged_reviews[k] = v
+        else:
+            old_time = merged_reviews[k].get("last_reviewed") or ""
+            new_time = v.get("last_reviewed") or ""
+            if new_time >= old_time:
+                merged_reviews[k] = v
+
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    payload = {
+        "version": 1,
+        "module": cur().id,
+        "updated_at": now_iso,
+        "solved": sorted(list(merged_solved)),
+        "reviews": merged_reviews
+    }
+
+    try:
+        tmp = pf.with_name(pf.name + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(pf)
+        return 200, {"ok": True, **payload}
+    except Exception as e:
+        return 500, {"error": f"Failed to write progress.json: {e}"}
+
+
 def save_note(data: dict) -> tuple[int, dict]:
     m = cur()
     if not m.notes_dir:
@@ -1386,7 +1468,8 @@ def save_settings(data: dict) -> tuple[int, dict]:
 API = {"overview": api_overview, "docs": api_docs, "tree": api_tree, "file": api_file, "search": api_search,
        "datasets": api_datasets, "pairs": api_pairs, "pair": api_pair, "runs": api_runs,
        "run_pairs": api_run_pairs, "pairing": api_pairing, "course": api_course, "exercises": api_exercises,
-       "note": api_note, "notes": api_notes, "assistant_status": api_assistant_status, "settings": api_settings}
+       "note": api_note, "notes": api_notes, "assistant_status": api_assistant_status, "settings": api_settings,
+       "progress": api_progress}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1509,6 +1592,11 @@ class Handler(SimpleHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length") or 0)
                 data = json.loads(self.rfile.read(length) or b"{}")
                 return self.stream_assistant_chat(data)
+            elif sub == "api/progress":
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length) or b"{}")
+                status, res = save_progress(data if isinstance(data, dict) else {})
+                return self.send_json(res, status)
             return self.send_json({"error": "unknown endpoint"}, 404)
         except (ValueError, json.JSONDecodeError):
             return self.send_json({"error": "The request body must be JSON."}, 400)

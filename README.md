@@ -49,6 +49,15 @@ Then open <http://127.0.0.1:8765>. The start page lists all modules; each has it
 - **Step Formatting:** Multiple-choice options with styled selection chips; multi-part problems formatted with uniform `(a)`, `(b)`, `(c)` indicators.
 - **Voice-to-Text Dictation:** Click the microphone button to dictate notes or explain practice reasoning directly via the browser's native Web Speech API.
 
+### 5. Spaced Repetition & Confidence Ratings (SM-2 / Leitner Inspired)
+- **Confidence Ratings:** Rate solved exercises as `🔴 Hard (1d)`, `🟡 Medium (3d)`, or `🟢 Easy (7d)` with automatic interval doubling on consecutive easy ratings.
+- **Due Queue Banner:** Smart queue card on the Study Plan highlights exercises due for spaced repetition review today with a 1-click launcher.
+- **Visual Status Badges:** Visual `⏰` due badges in the practice exercise rail and top header meta to ensure active review.
+
+### 6. Cross-PC Progress Sync (`progress.json`) & Keyboard Navigation
+- **Lightweight Portable Sync:** Solved exercises and spaced repetition schedules are saved to a portable `progress.json` stored in the module root (or notes vault), synchronized via conflict-free merge across desktop, laptop, or synced cloud drives.
+- **Keyboard Shortcuts:** Full keyboard-driven navigation (`j`/`k` for prev/next exercise, `h` for next hint, `s` for solution/check answer, `m` for solved toggle, `1`/`2`/`3` for spaced repetition ratings, `r` for reasoning box, `f` for PDF full/fit toggle, `/` for search, `?` for shortcuts modal, and `Esc` to close). Click `⌨️ Shortcuts` in the header or press `?` anytime for the complete cheat sheet.
+
 ---
 
 ## Configuration (`config.json`)

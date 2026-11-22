@@ -86,6 +86,8 @@ TaskDashboard/
 | `GET` | `/<id>/api/note` | Reads note Markdown for a specific source document |
 | `POST` | `/<id>/api/note` | Writes note Markdown with Obsidian frontmatter |
 | `GET` | `/<id>/api/notes` | Lists all files that have existing notes |
+| `GET` | `/<id>/api/progress` | Reads solved exercises and spaced repetition review schedule |
+| `POST` | `/<id>/api/progress` | Updates/merges solved exercises and confidence ratings with conflict resolution |
 | `GET` | `/<id>/api/assistant_status` | Checks Ollama service and available models |
 | `POST` | `/<id>/api/assistant/chat` | Streaming chat proxy to local Ollama model |
 | `GET` | `/<id>/raw/<path>` | Serves raw media, images, and PDF documents |
