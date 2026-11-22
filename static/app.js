@@ -688,6 +688,16 @@ function renderMarkdown(text, basePath) {
   if (math) {
     autoLinkGlossary(div);
   }
+  div.querySelectorAll("p, li").forEach((el) => {
+    const html = el.innerHTML.trim();
+    const m = html.match(/^\s*(<strong>|<b>)?\(([a-zA-Z0-9]{1,3})\)(<\/strong>|<\/b>)?[:.]?\s*([\s\S]*)$/);
+    if (m) {
+      const label = m[2];
+      const body = m[4];
+      el.className = (el.className ? el.className + " " : "") + "task-subpart";
+      el.innerHTML = `<span class="subpart-badge">(${label})</span><div class="subpart-body">${body}</div>`;
+    }
+  });
   return div.innerHTML;
 }
 
@@ -792,8 +802,49 @@ const TYPES = {
   },
 };
 
+function initTheme() {
+  const btn = document.getElementById("themeToggle");
+  const icon = document.getElementById("themeIcon");
+  const label = document.getElementById("themeLabel");
+
+  function getPreferredTheme() {
+    const saved = localStorage.getItem("taskdashboard:theme");
+    if (saved === "light" || saved === "dark") return saved;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("taskdashboard:theme", theme);
+    if (icon) icon.textContent = theme === "light" ? "☀️" : "🌙";
+    if (label) label.textContent = theme === "light" ? "Light" : "Dark";
+    if (btn) btn.setAttribute("title", `Switch to ${theme === "light" ? "dark" : "light"} theme`);
+  }
+
+  const currentTheme = getPreferredTheme();
+  applyTheme(currentTheme);
+
+  if (btn) {
+    btn.addEventListener("click", () => {
+      const now = document.documentElement.getAttribute("data-theme") || getPreferredTheme();
+      const next = now === "light" ? "dark" : "light";
+      applyTheme(next);
+    });
+  }
+
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+      const saved = localStorage.getItem("taskdashboard:theme");
+      if (!saved) {
+        applyTheme(e.matches ? "dark" : "light");
+      }
+    });
+  }
+}
+
 let REPO_PREFIX = "";
 async function init() {
+  initTheme();
   try { MODULES = (await (await fetch("/api/modules")).json()).modules || []; } catch (e) { MODULES = []; }
   MOD = MODULES.find((m) => m.id === MID) || null;
   if (!MOD && location.hash.length > 2 && MODULES.length) {  // old bookmark like /#/docs/x: open it in the first module
@@ -1339,8 +1390,18 @@ function relatedFor(ex, topic) {
 }
 const relatedList = (items) => `<ul>${items.map((r) => `<li><a href="${relatedHref(r)}">${esc(r.label)}</a><span class="kind">${relatedKind(r)}</span>${r.exists === false ? missing(r) : ""}</li>`).join("")}</ul>`;
 
-function parseMultipleChoice(taskText) {
-  if (!taskText) return null;
+function isMultipleChoiceTask(taskText, ex) {
+  if (!ex) return false;
+  const title = (ex.title || "").toLowerCase();
+  const text = (taskText || "").toLowerCase();
+  const type = ((ex.meta && ex.meta.type) || "").toLowerCase();
+  if (type === "mc" || title.includes("multiple choice") || title.startsWith("mc:") || title.includes(" mc ")) return true;
+  if (/only one answer is correct|exactly one answer is correct|which of the following|mark the correct/i.test(text)) return true;
+  return false;
+}
+
+function parseMultipleChoice(taskText, ex) {
+  if (!taskText || !isMultipleChoiceTask(taskText, ex)) return null;
   const lines = taskText.trim().split("\n");
   let listStart = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -1497,7 +1558,7 @@ async function viewPractice(rest, q) {
   ].filter(Boolean).join("");
   const base = data.path;
 
-  const mc = parseMultipleChoice(ex.task);
+  const mc = parseMultipleChoice(ex.task, ex);
   const mcKey = `taskdashboard:mc:${MOD.id}:${topic.id}:${ex.num}`;
   let selectedOption = loadPref(mcKey, null);
   const correctIdx = mc ? findCorrectOption(mc.options, after) : -1;

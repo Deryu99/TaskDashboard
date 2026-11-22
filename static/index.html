@@ -16,6 +16,16 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
 <link rel="stylesheet" href="/style.css">
+<script>
+  (function() {
+    try {
+      var t = localStorage.getItem("taskdashboard:theme");
+      if (t === "light" || t === "dark") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    } catch(e) {}
+  })();
+</script>
 </head>
 <body>
 <a class="skip" href="#app">Skip to content</a>
@@ -24,6 +34,10 @@
   <a class="brand" href="/"><span class="logo" aria-hidden="true"></span><span id="brandName">TaskDashboard</span></a>
   <select id="modSel" class="modsel" aria-label="Switch module" hidden></select>
   <nav id="nav" aria-label="Sections"></nav>
+  <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
+    <span class="theme-icon" id="themeIcon">☀️</span>
+    <span class="theme-label" id="themeLabel">Theme</span>
+  </button>
   <form class="gsearch" id="gsearch" role="search"><input id="gq" name="q" type="search" placeholder="Search docs…" aria-label="Search" autocomplete="off"></form>
 </header>
 <main id="app" tabindex="-1"><div class="loading">Loading…</div></main>
