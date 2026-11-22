@@ -689,13 +689,26 @@ function renderMarkdown(text, basePath) {
     autoLinkGlossary(div);
   }
   div.querySelectorAll("p, li").forEach((el) => {
+    if (el.querySelector(".task-subpart")) return;
     const html = el.innerHTML.trim();
-    const m = html.match(/^\s*(<strong>|<b>)?\(([a-zA-Z0-9]{1,3})\)(<\/strong>|<\/b>)?[:.]?\s*([\s\S]*)$/);
+    const m = html.match(/^\s*(?:<strong>|<b>)?(?:\(([a-zA-Z]{1,3}|\d{1,2})\)|([a-zA-Z]|\d{1,2})\))(?:<\/strong>|<\/b>)?[:.]?\s*([\s\S]*)$/);
     if (m) {
-      const label = m[2];
-      const body = m[4];
-      el.className = (el.className ? el.className + " " : "") + "task-subpart";
-      el.innerHTML = `<span class="subpart-badge">(${label})</span><div class="subpart-body">${body}</div>`;
+      const label = (m[1] || m[2]).toUpperCase();
+      const body = m[3];
+      const pm = body.match(/^\s*[\(\[]\s*([0-9]+(?:\.[0-9]+)?\s*P(?:ts|oints?)?)\s*[\)\]][:.]?\s*([\s\S]*)$/i);
+      let bodyContent = body;
+      if (pm) {
+        bodyContent = `<span class="badge b-T2" style="font-weight:700;margin-right:8px;vertical-align:middle">${pm[1]}</span>${pm[2]}`;
+      }
+      if (el.tagName.toLowerCase() === "p") {
+        const sub = document.createElement("div");
+        sub.className = "task-subpart";
+        sub.innerHTML = `<span class="mc-badge">${label}</span><div class="subpart-body">${bodyContent}</div>`;
+        el.replaceWith(sub);
+      } else {
+        el.className = (el.className ? el.className + " " : "") + "task-subpart";
+        el.innerHTML = `<span class="mc-badge">${label}</span><div class="subpart-body">${bodyContent}</div>`;
+      }
     }
   });
   return div.innerHTML;
@@ -986,7 +999,13 @@ async function viewDocs(path, q) {
       .map((d) => `<a href="#/docs/${d.path}" class="${d.path === path ? "on" : ""}" title="${esc(d.path)}">${esc(d.title)}</a>`).join("")).join("");
   const crumbs = path.split("/").map((p, i, arr) => i === arr.length - 1 ? `<span>${esc(p)}</span>` : `<a href="#/files/${arr.slice(0, i + 1).join("/")}">${esc(p)}</a>`).join(" / ");
   const body = renderMarkdown(f.text || "", path);
-  $app.innerHTML = `<div class="split"><aside class="side"><input type="search" id="docFilter" placeholder="Filter docs…" aria-label="Filter docs" style="width:100%;margin-bottom:8px"><div class="tree" id="docTree">${side}</div></aside>
+  $app.innerHTML = `<div class="split"><aside class="side">
+    <div class="side-scroll">
+      <input type="search" id="docFilter" placeholder="Filter docs…" aria-label="Filter docs" style="width:100%;margin-bottom:8px">
+      <div class="tree" id="docTree">${side}</div>
+    </div>
+    <div class="resizer" data-resize="side" title="Drag to resize sidebar (double-click to reset)"></div>
+  </aside>
     <section class="content"><div class="doc-head"><span class="crumbs">${crumbs}</span><span class="row" style="gap:14px"><span>Updated ${ago(f.mtime)}</span><a href="raw/${path}" target="_blank" rel="noopener">Raw file</a></span></div>
     <article class="md" id="md">${body}</article></section><nav class="toc" id="toc"></nav></div>`;
   const md = document.getElementById("md");
@@ -1118,13 +1137,17 @@ async function viewData(_, q) {
   const off = res.offset;
   const ctColor = (k) => CT_COLOR[k];
   $app.innerHTML = `<div class="split"><aside class="side">
+    <div class="side-scroll">
       <div class="facets">
         <div class="facet"><h4>Dataset</h4><select id="dsSel" style="width:100%">${dsOpt}</select></div>
         ${facet("clone_type", "Clone type", ["T1", "T2", "T3", "T4", "Not clones", "(empty)"])}
         ${facet("relationship", "Relationship")}
         ${facet("label_source", "Label source")}
         <div class="facet"><h4>Other</h4><a href="#" id="corrToggle" class="${q.corrected === "1" ? "on" : ""}"><span>Only pairs with corrections</span><span></span></a></div>
-      </div></aside>
+      </div>
+    </div>
+    <div class="resizer" data-resize="side" title="Drag to resize sidebar (double-click to reset)"></div>
+  </aside>
     <section class="content">
       <div class="row" style="margin-bottom:14px"><h1 style="margin:0">Pair browser</h1><span class="sp"></span>
         <form id="pf" class="row"><input type="search" id="pq" value="${esc(q.q || "")}" placeholder="Pair id, function or contract…" aria-label="Search pairs" style="width:280px">
@@ -1400,6 +1423,17 @@ function isMultipleChoiceTask(taskText, ex) {
   return false;
 }
 
+function cleanOptionText(text) {
+  if (!text) return "";
+  let s = text.trim();
+  let prev = "";
+  while (prev !== s) {
+    prev = s;
+    s = s.replace(/^\s*(?:<strong>|<b>)?(?:\([a-zA-Z0-9]\)|[a-zA-Z0-9][.)])(?:<\/strong>|<\/b>)?[:.]?\s*/, "").trim();
+  }
+  return s;
+}
+
 function parseMultipleChoice(taskText, ex) {
   if (!taskText || !isMultipleChoiceTask(taskText, ex)) return null;
   const lines = taskText.trim().split("\n");
@@ -1433,7 +1467,7 @@ function parseMultipleChoice(taskText, ex) {
 
   return {
     prompt: promptLines.join("\n").trim(),
-    options: options.map((o) => o.trim())
+    options: options.map((o) => cleanOptionText(o.trim()))
   };
 }
 
@@ -1510,18 +1544,22 @@ async function viewPractice(rest, q) {
   const railOpen = loadPref(railKey(), {});
   const railHidden = loadPref(railKey() + ":hidden", false);
   const rail = `<nav class="rail" aria-label="Topics and exercises">
-    <div class="rail-head"><button class="icon-btn" id="railToggle" aria-expanded="${!railHidden}" aria-controls="railBody" title="${railHidden ? "Show the exercise list" : "Hide the exercise list"}" aria-label="${railHidden ? "Show the exercise list" : "Hide the exercise list"}">${railHidden ? "»" : "«"}</button><span class="lbl">Topics and exercises</span></div>
-    <div id="railBody">${c.topics.map((t) => {
-      const items = t.exercises?.items || [];
-      const open = railOpen[t.id] ?? (t.id === topic.id);
-      return `<details class="${topicClass(c, t)}" data-topic="${esc(t.id)}" ${open ? "open" : ""}>
-        <summary><span class="tchip">${esc(t.id)}</span><span class="name">${esc(t.title)}</span><span class="c">${items.length ? `${solvedIn(t, solved)}/${items.length}` : "–"}</span></summary>
-        ${items.length ? `<ol>${items.map((e) => { const on = t.id === topic.id && ex && e.num === ex.num, done = solved.has(exKey(t.id, e.num));
-          return `<li><a href="#/practice/${enc(t.id)}/${enc(e.num)}" title="${esc(e.num + " " + e.title)}" class="${on ? "on" : ""}" ${on ? 'aria-current="page"' : ""}>
-          <span class="tick">${done ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : ""}</span><span class="num">${esc(e.num)}</span><span class="tt">${esc(e.title)}</span></a></li>`; }).join("")}</ol>`
-          : `<p class="muted small" style="margin:4px 10px 8px 36px">No exercises yet.</p>`}
-      </details>`;
-    }).join("")}</div></nav>`;
+    <div class="rail-scroll">
+      <div class="rail-head"><button class="icon-btn" id="railToggle" aria-expanded="${!railHidden}" aria-controls="railBody" title="${railHidden ? "Show the exercise list" : "Hide the exercise list"}" aria-label="${railHidden ? "Show the exercise list" : "Hide the exercise list"}">${railHidden ? "»" : "«"}</button><span class="lbl">Topics and exercises</span></div>
+      <div id="railBody">${c.topics.map((t) => {
+        const items = t.exercises?.items || [];
+        const open = railOpen[t.id] ?? (t.id === topic.id);
+        return `<details class="${topicClass(c, t)}" data-topic="${esc(t.id)}" ${open ? "open" : ""}>
+          <summary><span class="tchip">${esc(t.id)}</span><span class="name">${esc(t.title)}</span><span class="c">${items.length ? `${solvedIn(t, solved)}/${items.length}` : "–"}</span></summary>
+          ${items.length ? `<ol>${items.map((e) => { const on = t.id === topic.id && ex && e.num === ex.num, done = solved.has(exKey(t.id, e.num));
+            return `<li><a href="#/practice/${enc(t.id)}/${enc(e.num)}" title="${esc(e.num + " " + e.title)}" class="${on ? "on" : ""}" ${on ? 'aria-current="page"' : ""}>
+            <span class="tick">${done ? '<span aria-hidden="true">✓</span><span class="sr">Solved:</span>' : ""}</span><span class="num">${esc(e.num)}</span><span class="tt">${esc(e.title)}</span></a></li>`; }).join("")}</ol>`
+            : `<p class="muted small" style="margin:4px 10px 8px 36px">No exercises yet.</p>`}
+        </details>`;
+      }).join("")}</div>
+    </div>
+    <div class="resizer" data-resize="rail" title="Drag to resize exercise list (double-click to reset)"></div>
+  </nav>`;
 
   const mobilePick = `<div class="row mobile-only" style="margin-bottom:16px">
       <select id="topicSel" aria-label="Topic" style="flex:1;min-width:0">${c.topics.map((t) => `<option value="${esc(t.id)}" ${t.id === topic.id ? "selected" : ""}>${esc(t.id)}. ${esc(t.title)}</option>`).join("")}</select>
@@ -1610,7 +1648,7 @@ async function viewPractice(rest, q) {
                   return `
                     <div class="${optCls}" data-idx="${i}" role="radio" aria-checked="${isSel}" tabindex="0">
                       <span class="mc-badge">${letter}</span>
-                      <div class="mc-opt-content md">${renderMarkdown(opt, base)}</div>
+                      <div class="mc-opt-content md">${renderMarkdown(cleanOptionText(opt), base)}</div>
                       ${statusBadge}
                     </div>
                   `;
@@ -1730,7 +1768,7 @@ function wireRail(topic) {
     const label = hidden ? "Show the exercise list" : "Hide the exercise list";
     btn.title = label; btn.setAttribute("aria-label", label); btn.textContent = hidden ? "»" : "«";
   });
-  const cur = document.querySelector(".rail a.on"), railEl = document.querySelector(".rail");
+  const cur = document.querySelector(".rail a.on"), railEl = document.querySelector(".rail-scroll") || document.querySelector(".rail");
   if (cur && railEl) railEl.scrollTop = cur.offsetTop - railEl.clientHeight / 2;
 }
 
@@ -1738,7 +1776,7 @@ function wireRail(topic) {
 const notesHiddenKey = () => `taskdashboard:${MOD.id}:notesHidden`;
 const notesHidden = () => loadPref(notesHiddenKey(), false);
 const notesToggle = () => `<button class="btn quiet" id="notesToggle" aria-controls="notesPanel" aria-expanded="${!notesHidden()}">${notesHidden() ? "Show notes" : "Hide notes"}</button>`;
-const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="notesTitle"><div class="loading" style="padding:8px">Loading notes…</div></aside>`;
+const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="notesTitle"><div class="resizer resizer-left" data-resize="notes" title="Drag to resize notes panel (double-click to reset)"></div><div class="notes-body" id="notesBody"><div class="loading" style="padding:8px">Loading notes…</div></div></aside>`;
 function wireNotesToggle() {
   const b = document.getElementById("notesToggle");
   b?.addEventListener("click", () => {
@@ -1754,12 +1792,13 @@ function wireNotesToggle() {
 async function notesPanel(path, title) {
   const el = document.getElementById("notesPanel");
   if (!el) return;
+  const target = document.getElementById("notesBody") || el;
   let note;
-  try { note = await api("note", { path }, { fresh: true }); } catch (e) { el.innerHTML = `<p class="status err">Notes could not be loaded: ${esc(e.message)}</p>`; return; }
-  if (!note.enabled) { el.innerHTML = `<h2 id="notesTitle">Notes</h2><p class="muted small">Notes are off for this module. Add <code>"notes_dir"</code> to it in <code>config.json</code> and restart the server.</p>`; return; }
+  try { note = await api("note", { path }, { fresh: true }); } catch (e) { target.innerHTML = `<p class="status err">Notes could not be loaded: ${esc(e.message)}</p>`; return; }
+  if (!note.enabled) { target.innerHTML = `<h2 id="notesTitle">Notes</h2><p class="muted small">Notes are off for this module. Add <code>"notes_dir"</code> to it in <code>config.json</code> and restart the server.</p>`; return; }
   let mtime = note.mtime, saved = note.text, timer = null, saving = false, preview = false;
   const fileName = note.file.split(/[\\/]/).pop();
-  el.innerHTML = `<div class="row" style="gap:8px"><h2 id="notesTitle">Notes on ${esc(title)}</h2><span class="sp"></span>
+  target.innerHTML = `<div class="row" style="gap:8px"><h2 id="notesTitle">Notes on ${esc(title)}</h2><span class="sp"></span>
       <button class="btn quiet" id="notePreview" aria-pressed="false">Preview</button></div>
     <p class="where">Saved in Obsidian (${note.vault ? `vault “${esc(note.vault)}”` : ""}) as <b>${esc(fileName)}</b>.${note.obsidian ? ` <a href="${esc(note.obsidian)}">Open in Obsidian</a>` : ""}</p>
     <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write what you want to remember: key ideas, page numbers, questions for the tutorial…" spellcheck="true">${esc(note.text)}</textarea>
@@ -1812,7 +1851,13 @@ async function viewMaterials(path, q) {
   const noteMark = (m) => (noted.has(m.path) ? ' <span class="sr">(has notes)</span>' : "");
   const side = groups.map(([k, list]) => `<div class="grp">${KIND_LABEL[k]}</div>` +
     list.map((m) => `<a href="${pdfHref(m.path)}" class="${m.path === path ? "on" : ""} ${noted.has(m.path) ? "has-note" : ""}" title="${esc(m.name)}">${esc(m.title)}${noteMark(m)}</a>`).join("")).join("");
-  const sideHtml = `<aside class="side" aria-label="Materials"><input type="search" id="matFilter" placeholder="Filter materials…" aria-label="Filter materials" style="width:100%;margin-bottom:8px"><div class="tree" id="matTree">${side || '<div class="muted small" style="padding:8px">No PDFs found.</div>'}</div></aside>`;
+  const sideHtml = `<aside class="side" aria-label="Materials">
+    <div class="side-scroll">
+      <input type="search" id="matFilter" placeholder="Filter materials…" aria-label="Filter materials" style="width:100%;margin-bottom:8px">
+      <div class="tree" id="matTree">${side || '<div class="muted small" style="padding:8px">No PDFs found.</div>'}</div>
+    </div>
+    <div class="resizer" data-resize="side" title="Drag to resize sidebar (double-click to reset)"></div>
+  </aside>`;
   let content;
   if (path) {
     const m = c.materials.find((x) => x.path === path) || { title: path.split("/").pop(), path };
@@ -1839,7 +1884,7 @@ async function viewMaterials(path, q) {
   }
   $app.innerHTML = `<div class="split">${sideHtml}${content}</div>`;
   const tree = document.getElementById("matTree");
-  const on = tree.querySelector("a.on"), sideEl = tree.closest(".side");
+  const on = tree.querySelector("a.on"), sideEl = tree.closest(".side-scroll") || tree.closest(".side");
   window.scrollTo(0, 0);
   if (on && sideEl) sideEl.scrollTop = on.offsetTop - sideEl.clientHeight / 2;  // scroll only the list, not the page
   document.getElementById("matFilter").oninput = (e) => {
@@ -1849,4 +1894,86 @@ async function viewMaterials(path, q) {
   if (path && MOD.notes) { wireNotesToggle(); notesPanel(path, (c.materials.find((x) => x.path === path) || {}).title || path.split("/").pop()); }
 }
 
+function initLayoutResizers() {
+  const railW = localStorage.getItem("taskdashboard:rail_width");
+  if (railW) document.documentElement.style.setProperty("--rail-w", `${railW}px`);
+  const sideW = localStorage.getItem("taskdashboard:side_width");
+  if (sideW) document.documentElement.style.setProperty("--side-w", `${sideW}px`);
+  const notesW = localStorage.getItem("taskdashboard:notes_width");
+  if (notesW) document.documentElement.style.setProperty("--notes-w", `${notesW}px`);
+
+  let activeResizer = null;
+  let startX = 0;
+  let startW = 0;
+  let resizeType = null;
+
+  document.addEventListener("pointerdown", (e) => {
+    const handle = e.target.closest(".resizer");
+    if (!handle) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    activeResizer = handle;
+    resizeType = handle.dataset.resize;
+    startX = e.clientX;
+
+    if (resizeType === "rail") {
+      const el = document.querySelector(".rail");
+      startW = el ? el.getBoundingClientRect().width : 272;
+    } else if (resizeType === "side") {
+      const el = document.querySelector(".side");
+      startW = el ? el.getBoundingClientRect().width : 272;
+    } else if (resizeType === "notes") {
+      const el = document.querySelector(".notes");
+      startW = el ? el.getBoundingClientRect().width : 380;
+    }
+    document.body.classList.add("is-resizing");
+  });
+
+  document.addEventListener("pointermove", (e) => {
+    if (!activeResizer) return;
+    const dx = e.clientX - startX;
+    if (resizeType === "rail") {
+      const newW = Math.min(600, Math.max(180, Math.round(startW + dx)));
+      document.documentElement.style.setProperty("--rail-w", `${newW}px`);
+      localStorage.setItem("taskdashboard:rail_width", newW);
+    } else if (resizeType === "side") {
+      const newW = Math.min(600, Math.max(180, Math.round(startW + dx)));
+      document.documentElement.style.setProperty("--side-w", `${newW}px`);
+      localStorage.setItem("taskdashboard:side_width", newW);
+    } else if (resizeType === "notes") {
+      const newW = Math.min(800, Math.max(260, Math.round(startW - dx)));
+      document.documentElement.style.setProperty("--notes-w", `${newW}px`);
+      localStorage.setItem("taskdashboard:notes_width", newW);
+    }
+  });
+
+  function endResize(e) {
+    if (!activeResizer) return;
+    try { activeResizer.releasePointerCapture(e.pointerId); } catch (_) {}
+    activeResizer = null;
+    resizeType = null;
+    document.body.classList.remove("is-resizing");
+  }
+
+  document.addEventListener("pointerup", endResize);
+  document.addEventListener("pointercancel", endResize);
+
+  document.addEventListener("dblclick", (e) => {
+    const handle = e.target.closest(".resizer");
+    if (!handle) return;
+    const type = handle.dataset.resize;
+    if (type === "rail") {
+      document.documentElement.style.removeProperty("--rail-w");
+      localStorage.removeItem("taskdashboard:rail_width");
+    } else if (type === "side") {
+      document.documentElement.style.removeProperty("--side-w");
+      localStorage.removeItem("taskdashboard:side_width");
+    } else if (type === "notes") {
+      document.documentElement.style.removeProperty("--notes-w");
+      localStorage.removeItem("taskdashboard:notes_width");
+    }
+  });
+}
+
+initLayoutResizers();
 init();
