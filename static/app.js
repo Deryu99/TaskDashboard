@@ -809,14 +809,14 @@ function setNav(section) {
 /* Views and menu per module type. Add a new type here (and in serve.py MODULE_TYPES). */
 const TYPES = {
   project: {
-    nav: [["", "Overview"], ["docs", "Docs"], ["data", "Data"], ["experiments", "Experiments"], ["pairing", "Pairing"], ["files", "Files"]],
+    nav: [["", "Overview"], ["docs", "Docs"], ["data", "Data"], ["experiments", "Experiments"], ["pairing", "Pairing"], ["files", "Files"], ["settings", "Settings"]],
     views: () => ({ "": viewOverview, docs: viewDocs, files: viewFiles, data: viewData, pair: viewPair,
-      experiments: viewExperiments, pairing: viewPairing, search: viewSearch }),
+      experiments: viewExperiments, pairing: viewPairing, search: viewSearch, settings: viewSettings }),
     search: "Search docs…",
   },
   course: {
-    nav: [["", "Study plan"], ["practice", "Practice"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"]],
-    views: () => ({ "": viewCourse, practice: viewPractice, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch }),
+    nav: [["", "Study plan"], ["practice", "Practice"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"], ["settings", "Settings"]],
+    views: () => ({ "": viewCourse, practice: viewPractice, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
     search: "Search notes…",
   },
 };
@@ -982,7 +982,8 @@ async function init() {
   }
   if (!MOD) {
     document.getElementById("gsearch").hidden = true;
-    return viewHub();
+    window.addEventListener("hashchange", routeHub);
+    return routeHub();
   }
   const T = TYPES[MOD.type] || TYPES.project;
   document.getElementById("nav").innerHTML = T.nav.map(([r, l]) => `<a href="#/${r}" data-r="${r}">${l}</a>`).join("");
@@ -1000,16 +1001,526 @@ async function init() {
   route();
 }
 
+function routeHub() {
+  const { section } = parseHash();
+  document.getElementById("settingsToggle")?.classList.toggle("on", section === "settings");
+  if (section === "settings") {
+    return viewSettings();
+  }
+  return viewHub();
+}
+
 async function route() {
   hideGlossaryPopover();
   const { section, rest, q } = parseHash();
   setNav(section);
+  document.getElementById("settingsToggle")?.classList.toggle("on", section === "settings");
   document.getElementById("nav").classList.remove("open");
   document.getElementById("menuBtn").setAttribute("aria-expanded", "false");
+  if (section === "settings") {
+    return viewSettings();
+  }
   const views = (TYPES[MOD.type] || TYPES.project).views();
   const view = views[section] || views[""];
   try { await view(rest, q); }
   catch (e) { $app.innerHTML = `<div class="page"><div class="card"><h3>Something went wrong</h3><p class="muted">${esc(e.message)}</p></div></div>`; console.error(e); }
+}
+
+/* ---------- Settings: document paths & options ---------- */
+async function viewSettings() {
+  document.title = "Settings – TaskDashboard";
+  $app.innerHTML = `<div class="page"><div class="loading">Loading dashboard & path settings…</div></div>`;
+
+  let data;
+  try {
+    const res = await fetch(MOD ? "api/settings" : "/api/settings", {
+      headers: { "X-TaskDashboard": "1" }
+    });
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+  } catch (err) {
+    $app.innerHTML = `
+      <div class="page">
+        <div class="card">
+          <h3>Failed to load settings</h3>
+          <p class="muted">${esc(err.message)}</p>
+          <a href="#" class="btn primary">Return to Home</a>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  let modules = (data.modules || []).map(m => ({
+    id: m.id,
+    name: m.name,
+    type: m.type || "project",
+    root: m.root || "",
+    mounts: m.mounts ? Object.fromEntries(Object.entries(m.mounts).map(([k, v]) => [k, typeof v === "object" ? v.raw : v])) : {},
+    notes_dir: m.notes_dir || "",
+    description: m.description || "",
+    root_exists: m.root_exists,
+    resolved_root: m.resolved_root
+  }));
+
+  let port = data.port || 8765;
+
+  function render() {
+    const sys = data.system || {};
+    const suggestions = data.suggestions || [];
+
+    const moduleCardsHtml = modules.map((m, idx) => {
+      const isCourse = m.type === "course";
+      const materialsPath = m.mounts?.materials || "";
+
+      return `
+        <div class="settings-module-card" data-idx="${idx}">
+          <div class="settings-module-top">
+            <div class="row" style="gap:8px;align-items:center">
+              <span class="badge ${isCourse ? "pill-accent" : "b-T2"}">${isCourse ? "Course" : "Project"}</span>
+              <strong style="font-size:1.05rem">${esc(m.name || m.id || "New Module")}</strong>
+              <span class="settings-module-id-badge">/${esc(m.id)}/</span>
+            </div>
+            <div class="row" style="gap:6px">
+              <button type="button" class="btn quiet small del-module-btn" data-idx="${idx}" title="Delete module">🗑️ Remove</button>
+            </div>
+          </div>
+
+          <div class="settings-form-grid">
+            <div class="settings-field">
+              <label class="settings-label" for="mod_name_${idx}">Module Name</label>
+              <input type="text" id="mod_name_${idx}" class="mod-name-input" data-idx="${idx}" value="${esc(m.name)}" placeholder="e.g. Machine Learning 1">
+            </div>
+
+            <div class="settings-field">
+              <label class="settings-label" for="mod_id_${idx}">URL Slug / ID</label>
+              <input type="text" id="mod_id_${idx}" class="mod-id-input" data-idx="${idx}" value="${esc(m.id)}" placeholder="e.g. ml1" pattern="^[a-z0-9_-]+$">
+            </div>
+
+            <div class="settings-field">
+              <label class="settings-label" for="mod_type_${idx}">Module Type</label>
+              <select id="mod_type_${idx}" class="mod-type-select" data-idx="${idx}">
+                <option value="course" ${isCourse ? "selected" : ""}>Course (Study plan, exam dates, exercises & solutions)</option>
+                <option value="project" ${!isCourse ? "selected" : ""}>Project (Docs, datasets, experiments, code pairing)</option>
+              </select>
+            </div>
+
+            <div class="settings-field full-width">
+              <label class="settings-label" for="mod_root_${idx}">
+                <span>📁 Document & Project Root Folder</span>
+                <span class="settings-path-status ${m.root_exists ? "ok" : "missing"}" id="root_status_${idx}">
+                  ${m.root_exists ? "✓ Exists on this PC" : "✕ Folder not found"}
+                </span>
+              </label>
+              <div class="settings-input-group">
+                <input type="text" id="mod_root_${idx}" class="mod-root-input mono" data-idx="${idx}" value="${esc(m.root)}" placeholder="e.g. ~/Projects/ML1 or C:\\Users\\...\\ML1">
+                <button type="button" class="btn small settings-test-btn" data-target="mod_root_${idx}" data-status="root_status_${idx}">Test Path</button>
+              </div>
+              <span class="settings-hint">The main folder containing this module's repository, <code>course.json</code>, or documentation.</span>
+            </div>
+
+            ${isCourse ? `
+              <div class="settings-field full-width">
+                <label class="settings-label" for="mod_mat_${idx}">
+                  <span>📚 Course Materials & PDFs Folder (mounts.materials)</span>
+                  <span class="settings-path-status" id="mat_status_${idx}"></span>
+                </label>
+                <div class="settings-input-group">
+                  <input type="text" id="mod_mat_${idx}" class="mod-mat-input mono" data-idx="${idx}" value="${esc(materialsPath)}" placeholder="e.g. G:/My Drive/05_Uni/ML1 or ~/Documents/ML1">
+                  <button type="button" class="btn small settings-test-btn" data-target="mod_mat_${idx}" data-status="mat_status_${idx}">Test Path</button>
+                </div>
+                <span class="settings-hint">Points to your lecture PDFs, slides, and past exams (local directory or Google Drive / OneDrive sync folder).</span>
+              </div>
+            ` : ""}
+
+            <div class="settings-field full-width">
+              <label class="settings-label" for="mod_notes_${idx}">
+                <span>📝 Obsidian Notes Directory (notes_dir)</span>
+                <span class="settings-path-status" id="notes_status_${idx}"></span>
+              </label>
+              <div class="settings-input-group">
+                <input type="text" id="mod_notes_${idx}" class="mod-notes-input mono" data-idx="${idx}" value="${esc(m.notes_dir)}" placeholder="e.g. G:/My Drive/04_Notes/obsidian/Obsidian-vault-1/ML1">
+                <button type="button" class="btn small settings-test-btn" data-target="mod_notes_${idx}" data-status="notes_status_${idx}">Test Path</button>
+              </div>
+              <span class="settings-hint">Where markdown notes are saved so they automatically sync into your Obsidian vault.</span>
+            </div>
+
+            <div class="settings-field full-width">
+              <label class="settings-label" for="mod_desc_${idx}">Description (optional)</label>
+              <input type="text" id="mod_desc_${idx}" class="mod-desc-input" data-idx="${idx}" value="${esc(m.description)}" placeholder="Short summary shown on the home page">
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    const suggestionsHtml = suggestions.length ? `
+      <div class="settings-card">
+        <div class="settings-card-header">
+          <h2 class="settings-card-title">🔍 Detected Folders on this Computer</h2>
+          <span class="muted small">Click any chip to copy the path</span>
+        </div>
+        <p class="settings-hint" style="margin:0">Common directories found on <b>${esc(sys.hostname || "this PC")}</b> (${esc(sys.os)}):</p>
+        <div class="settings-suggestions">
+          ${suggestions.map(s => `
+            <button type="button" class="settings-chip copy-chip-btn" data-path="${esc(s.path)}" title="Click to copy path: ${esc(s.path)}">
+              ${esc(s.label)}: <span class="muted">${esc(s.path)}</span>
+            </button>
+          `).join("")}
+        </div>
+      </div>
+    ` : "";
+
+    $app.innerHTML = `
+      <div class="settings-page">
+        <div class="settings-header">
+          <div class="row" style="justify-content:space-between">
+            <div>
+              <h1>⚙️ Settings & Document Paths</h1>
+              <p>Configure document roots, PDF materials, notes vaults, and dashboard preferences for this computer.</p>
+            </div>
+            <div class="row" style="gap:8px">
+              <a href="#" class="btn quiet">← Home</a>
+            </div>
+          </div>
+
+          <div class="settings-context-bar">
+            <span class="settings-context-item">
+              <span class="settings-context-label">Current PC:</span>
+              <span>${esc(sys.os)} (${esc(sys.user)})</span>
+            </span>
+            <span class="settings-context-item">
+              <span class="settings-context-label">Home:</span>
+              <span class="mono">${esc(sys.home)}</span>
+            </span>
+            <span class="settings-context-item">
+              <span class="settings-context-label">Config:</span>
+              <span class="mono">${esc(data.config_path)}</span>
+            </span>
+            <span class="settings-context-item">
+              <span class="settings-context-label">Port:</span>
+              <span class="mono">${esc(port)}</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="settings-alert" id="settingsAlert"></div>
+
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <h2 class="settings-card-title">📁 Configured Modules (${modules.length})</h2>
+            <div class="row" style="gap:8px">
+              <button type="button" class="btn small" id="testAllPathsBtn">🔍 Test All Paths</button>
+              <button type="button" class="btn small primary" id="addModuleBtn">+ Add Module</button>
+            </div>
+          </div>
+
+          <div class="settings-module-list" id="settingsModuleList">
+            ${moduleCardsHtml || '<div class="empty">No modules configured yet. Click "+ Add Module" to add your first course or project!</div>'}
+          </div>
+        </div>
+
+        ${suggestionsHtml}
+
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <h2 class="settings-card-title">🛠️ Server & General Settings</h2>
+          </div>
+          <div class="settings-form-grid">
+            <div class="settings-field">
+              <label class="settings-label" for="serverPort">Server Port</label>
+              <input type="number" id="serverPort" value="${esc(port)}" min="1024" max="65535" style="max-width:180px">
+              <span class="settings-hint">Default 8765. Changing port takes effect on the next server start.</span>
+            </div>
+            <div class="settings-field">
+              <label class="settings-label">Local AI Tutor (Ollama)</label>
+              <div class="row" style="margin-top:6px;gap:8px">
+                <span class="status-dot ${data.ollama_status ? "online" : "offline"}"></span>
+                <span>${data.ollama_status ? "Ollama running (http://127.0.0.1:11434)" : "Ollama offline or not installed"}</span>
+              </div>
+              <span class="settings-hint">Runs 100% locally on your GPU for lesson Q&A and thought process critiques.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <h2 class="settings-card-title">🔄 Backup & Transfer Configuration</h2>
+          </div>
+          <p class="settings-hint" style="margin:0">Export your configuration to a JSON file to transfer your setup to another computer, or import an existing configuration.</p>
+          <div class="row" style="gap:10px">
+            <button type="button" class="btn small" id="exportConfigBtn">📥 Export config.json</button>
+            <label class="btn small" style="margin:0;cursor:pointer">
+              📤 Import config.json
+              <input type="file" id="importConfigFile" accept=".json" style="display:none">
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-actions-bar">
+          <div class="row" style="gap:8px">
+            <a href="#" class="btn">Cancel</a>
+            <span class="muted small" id="saveHint">Click Save to update config.json and reload live</span>
+          </div>
+          <div class="row" style="gap:10px">
+            <button type="button" class="btn primary" id="saveSettingsBtn" style="font-size:1rem;padding:9px 24px">💾 Save & Apply Settings</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    wireEvents();
+  }
+
+  function syncInputs() {
+    modules.forEach((m, idx) => {
+      const nameIn = document.getElementById(`mod_name_${idx}`);
+      const idIn = document.getElementById(`mod_id_${idx}`);
+      const typeIn = document.getElementById(`mod_type_${idx}`);
+      const rootIn = document.getElementById(`mod_root_${idx}`);
+      const matIn = document.getElementById(`mod_mat_${idx}`);
+      const notesIn = document.getElementById(`mod_notes_${idx}`);
+      const descIn = document.getElementById(`mod_desc_${idx}`);
+
+      if (nameIn) m.name = nameIn.value.trim();
+      if (idIn) m.id = idIn.value.trim().toLowerCase();
+      if (typeIn) m.type = typeIn.value;
+      if (rootIn) m.root = rootIn.value.trim();
+      if (matIn) {
+        if (!m.mounts) m.mounts = {};
+        const v = matIn.value.trim();
+        if (v) m.mounts.materials = v;
+        else delete m.mounts.materials;
+      }
+      if (notesIn) m.notes_dir = notesIn.value.trim();
+      if (descIn) m.description = descIn.value.trim();
+    });
+
+    const portIn = document.getElementById("serverPort");
+    if (portIn) port = parseInt(portIn.value, 10) || 8765;
+  }
+
+  async function testPathElement(inputEl, statusEl) {
+    if (!inputEl || !statusEl) return;
+    const path = inputEl.value.trim();
+    if (!path) {
+      statusEl.className = "settings-path-status";
+      statusEl.textContent = "Empty";
+      return;
+    }
+    statusEl.className = "settings-path-status loading";
+    statusEl.textContent = "Checking…";
+    try {
+      const res = await fetch(MOD ? "api/settings/test_path" : "/api/settings/test_path", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-TaskDashboard": "1" },
+        body: JSON.stringify({ path })
+      });
+      const info = await res.json();
+      if (info.exists) {
+        statusEl.className = "settings-path-status ok";
+        statusEl.textContent = `✓ Exists (${info.is_dir ? `${info.items_count ?? ""} items` : "file"})`;
+        statusEl.title = `Resolved: ${info.resolved}`;
+      } else {
+        statusEl.className = "settings-path-status missing";
+        statusEl.textContent = info.parent_exists ? "✕ Not found (parent exists)" : "✕ Path not found";
+        statusEl.title = `Resolved to: ${info.resolved}`;
+      }
+    } catch (e) {
+      statusEl.className = "settings-path-status missing";
+      statusEl.textContent = "✕ Error";
+    }
+  }
+
+  function wireEvents() {
+    document.querySelectorAll(".settings-test-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const inputEl = document.getElementById(btn.dataset.target);
+        const statusEl = document.getElementById(btn.dataset.status);
+        testPathElement(inputEl, statusEl);
+      });
+    });
+
+    document.querySelectorAll(".mod-root-input, .mod-mat-input, .mod-notes-input").forEach(input => {
+      input.addEventListener("change", () => {
+        const btn = input.parentElement?.querySelector(".settings-test-btn");
+        if (btn) btn.click();
+      });
+    });
+
+    document.querySelectorAll(".mod-type-select").forEach(sel => {
+      sel.addEventListener("change", () => {
+        syncInputs();
+        render();
+      });
+    });
+
+    document.querySelectorAll(".del-module-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.dataset.idx, 10);
+        if (confirm(`Remove module "${modules[idx]?.name || modules[idx]?.id}"?`)) {
+          syncInputs();
+          modules.splice(idx, 1);
+          render();
+        }
+      });
+    });
+
+    document.getElementById("addModuleBtn")?.addEventListener("click", () => {
+      syncInputs();
+      modules.push({
+        id: `module-${modules.length + 1}`,
+        name: `New Module ${modules.length + 1}`,
+        type: "course",
+        root: "~/Projects/NewModule",
+        mounts: { materials: "~/Documents/Materials" },
+        notes_dir: "~/Documents/Notes",
+        description: "",
+        root_exists: false
+      });
+      render();
+    });
+
+    document.getElementById("testAllPathsBtn")?.addEventListener("click", () => {
+      document.querySelectorAll(".settings-test-btn").forEach(b => b.click());
+    });
+
+    document.querySelectorAll(".copy-chip-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const path = btn.dataset.path;
+        if (path) {
+          navigator.clipboard.writeText(path).then(() => {
+            const original = btn.innerHTML;
+            btn.innerHTML = `✓ Copied: <span class="muted">${esc(path)}</span>`;
+            setTimeout(() => { btn.innerHTML = original; }, 1400);
+          }).catch(() => {
+            prompt("Copy path:", path);
+          });
+        }
+      });
+    });
+
+    document.getElementById("exportConfigBtn")?.addEventListener("click", () => {
+      syncInputs();
+      const payload = {
+        port,
+        modules: modules.map(m => {
+          const mod = { id: m.id, name: m.name, type: m.type, root: m.root };
+          if (m.mounts && Object.keys(m.mounts).length) mod.mounts = m.mounts;
+          if (m.notes_dir) mod.notes_dir = m.notes_dir;
+          if (m.description) mod.description = m.description;
+          return mod;
+        })
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "taskdashboard-config.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    document.getElementById("importConfigFile")?.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        try {
+          const imported = JSON.parse(evt.target.result);
+          if (imported.modules && Array.isArray(imported.modules)) {
+            modules = imported.modules.map(m => ({
+              id: m.id || "",
+              name: m.name || m.id || "",
+              type: m.type || "project",
+              root: m.root || "",
+              mounts: m.mounts || {},
+              notes_dir: m.notes_dir || "",
+              description: m.description || ""
+            }));
+            if (imported.port) port = imported.port;
+            render();
+            const alertEl = document.getElementById("settingsAlert");
+            if (alertEl) {
+              alertEl.className = "settings-alert warn is-shown";
+              alertEl.innerHTML = `<strong>Config imported.</strong> Please review folder paths for this PC and click "💾 Save & Apply Settings" to activate.`;
+            }
+          } else {
+            alert("JSON file does not contain a 'modules' array.");
+          }
+        } catch (err) {
+          alert("Invalid JSON file: " + err.message);
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    document.getElementById("saveSettingsBtn")?.addEventListener("click", saveSettingsAction);
+  }
+
+  async function saveSettingsAction() {
+    syncInputs();
+    const alertEl = document.getElementById("settingsAlert");
+    const saveBtn = document.getElementById("saveSettingsBtn");
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Saving…"; }
+
+    try {
+      const payload = {
+        port,
+        modules: modules.map(m => {
+          const mod = {
+            id: m.id,
+            name: m.name,
+            type: m.type,
+            root: m.root
+          };
+          if (m.mounts && Object.keys(m.mounts).length) mod.mounts = m.mounts;
+          if (m.notes_dir) mod.notes_dir = m.notes_dir;
+          if (m.description) mod.description = m.description;
+          return mod;
+        })
+      };
+
+      const res = await fetch(MOD ? "api/settings" : "/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-TaskDashboard": "1" },
+        body: JSON.stringify(payload)
+      });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || res.statusText);
+
+      if (result.modules) {
+        MODULES = result.modules;
+        const sel = document.getElementById("modSel");
+        if (sel) {
+          sel.innerHTML = `<option value="">All modules</option>` + MODULES.map((m) => `<option value="${esc(m.id)}" ${MOD && m.id === MOD.id ? "selected" : ""}>${esc(m.name)}</option>`).join("");
+        }
+        if (MOD) {
+          MOD = MODULES.find(m => m.id === MOD.id) || null;
+        }
+      }
+
+      if (alertEl) {
+        alertEl.className = "settings-alert ok is-shown";
+        let html = `<strong>✓ Settings saved successfully!</strong> <code>config.json</code> has been updated and applied live.`;
+        if (result.warnings && result.warnings.length) {
+          html += `<div style="margin-top:8px"><strong>Notice on some paths:</strong><ul style="margin:4px 0 0;padding-left:18px">${result.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>`;
+        }
+        alertEl.innerHTML = html;
+        alertEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } catch (err) {
+      if (alertEl) {
+        alertEl.className = "settings-alert err is-shown";
+        alertEl.innerHTML = `<strong>Error saving settings:</strong> ${esc(err.message)}`;
+        alertEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } finally {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "💾 Save & Apply Settings"; }
+    }
+  }
+
+  render();
 }
 
 /* ---------- Start page: all modules ---------- */
@@ -1025,8 +1536,25 @@ function viewHub() {
   };
   const groups = [["course", "Courses"], ["project", "Projects"]].map(([t, l]) => [l, MODULES.filter((m) => m.type === t)]).filter(([, l]) => l.length);
   document.title = "TaskDashboard";
-  $app.innerHTML = `<div class="page"><h1>Your courses and projects</h1><p class="lead">Pick one to open it. To add a subject, add a module to <code>config.json</code> and restart the server.</p>
-    ${groups.map(([l, list]) => `<h2>${l}</h2><div class="modules">${list.map(item).join("")}</div>`).join("") || '<p class="empty">No modules are configured. Copy config.example.json to config.json and list your folders there.</p>'}</div>`;
+
+  const hasMissingPaths = MODULES.some(m => m.error || m.missing || m.root_exists === false);
+
+  $app.innerHTML = `<div class="page">
+    ${hasMissingPaths ? `
+      <div class="hub-warning-banner">
+        <div class="hub-warning-text">
+          <div class="hub-warning-title">⚠️ Some document/folder paths were not found on this computer</div>
+          <div class="hub-warning-desc">If you recently moved TaskDashboard to another PC or drive letters changed, update your folder paths in Settings.</div>
+        </div>
+        <a href="#/settings" class="btn primary small">Configure Paths in Settings</a>
+      </div>
+    ` : ""}
+    <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
+      <h1 style="margin:0">Your courses and projects</h1>
+      <a href="#/settings" class="btn quiet small">⚙️ Settings & Paths</a>
+    </div>
+    <p class="lead">Pick one to open it, or <a href="#/settings">open Settings</a> to configure document paths, course materials, and notes folders for this PC.</p>
+    ${groups.map(([l, list]) => `<h2>${l}</h2><div class="modules">${list.map(item).join("")}</div>`).join("") || '<p class="empty">No modules are configured. Copy config.example.json to config.json or add them in <a href="#/settings">Settings</a>.</p>'}</div>`;
 }
 document.getElementById("menuBtn").onclick = (e) => { const open = document.getElementById("nav").classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", String(open)); };
 document.getElementById("gsearch").onsubmit = (e) => { e.preventDefault(); const v = document.getElementById("gq").value.trim(); if (v) location.hash = `#/search?q=${enc(v)}`; };

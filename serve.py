@@ -68,18 +68,23 @@ class Module:
         return [(k + "/", v) for k, v in self.mounts.items()] + [("", self.root)]
 
     def info(self) -> dict:
+        root_exists = self.root.is_dir()
+        mounts_exist = {k: v.is_dir() for k, v in self.mounts.items()}
+        notes_exists = bool(self.notes_dir and self.notes_dir.parent.is_dir())
         return {"id": self.id, "name": self.name, "type": self.type, "root": str(self.root),
-                "mounts": {k: str(v) for k, v in self.mounts.items()}, "description": self.description,
-                "notes": bool(self.notes_dir), "notes_dir": str(self.notes_dir) if self.notes_dir else None}
+                "root_exists": root_exists, "mounts": {k: str(v) for k, v in self.mounts.items()},
+                "mounts_exist": mounts_exist, "description": self.description,
+                "notes": bool(self.notes_dir), "notes_dir": str(self.notes_dir) if self.notes_dir else None,
+                "notes_dir_exists": notes_exists, "exists": root_exists}
 
 
 MODULES: dict[str, Module] = {}
 _ctx = threading.local()
 
 
-def cur() -> Module:
+def cur() -> Module | None:
     """The module of the request being handled (set per request thread in Handler.do_GET)."""
-    return _ctx.module
+    return getattr(_ctx, "module", None)
 
 
 def expand(p: str) -> Path:
@@ -99,6 +104,8 @@ def is_secret(p: Path) -> bool:
 def safe_path(rel: str) -> Path | None:
     rel = unquote(rel or "").lstrip("/")
     m = cur()
+    if not m or not m.root.is_dir():
+        return None
     head, _, tail = rel.partition("/")
     base = m.mounts.get(head)
     if base is None:
@@ -887,6 +894,10 @@ def module_summary(m: Module) -> dict:
     """Short card text for the start page, cheap to compute for every module."""
     _ctx.module = m
     out = m.info()
+    if not m.root.is_dir():
+        out["error"] = f"Folder not found on this PC: {m.root}"
+        out["missing"] = True
+        return out
     try:
         if m.type == "course":
             cfg, _ = course_config()
@@ -1138,10 +1149,244 @@ def build_assistant_messages(messages: list, context: dict | None) -> list:
     return full
 
 
+def get_path_suggestions(home: Path) -> list[dict]:
+    candidates = []
+    for rel_p in ("Projects", "Documents", "Desktop", "Downloads"):
+        p = home / rel_p
+        if p.is_dir():
+            candidates.append({"label": f"~/{rel_p}", "path": str(p), "type": "folder"})
+
+    common_cloud = [
+        ("Google Drive", Path("G:/My Drive")),
+        ("Google Drive (Home)", home / "Google Drive"),
+        ("OneDrive", home / "OneDrive"),
+        ("OneDrive - Documents", home / "OneDrive" / "Documents"),
+        ("Obsidian Vault", Path("G:/My Drive/04_Notes/obsidian/Obsidian-vault-1")),
+        ("ML1 Course Materials", Path("G:/My Drive/05_Uni/ML1")),
+    ]
+    for name, p in common_cloud:
+        if p.exists() and p.is_dir():
+            candidates.append({"label": name, "path": str(p), "type": "cloud"})
+
+    if sys.platform == "win32":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:/")
+            if drive.exists():
+                candidates.append({"label": f"Drive {letter}:", "path": f"{letter}:/", "type": "drive"})
+
+    return candidates
+
+
+def test_path(raw_path: str) -> dict:
+    if not raw_path or not isinstance(raw_path, str):
+        return {"error": "Path string is required."}
+    p = expand(raw_path)
+    exists = p.exists()
+    is_dir = p.is_dir() if exists else False
+    is_file = p.is_file() if exists else False
+    parent_exists = p.parent.is_dir() if p.parent else False
+    readable = False
+    items_count = None
+    if is_dir:
+        try:
+            readable = True
+            items_count = len(list(p.iterdir()))
+        except Exception:
+            readable = False
+    return {
+        "raw": raw_path,
+        "resolved": str(p),
+        "exists": exists,
+        "is_dir": is_dir,
+        "is_file": is_file,
+        "parent_exists": parent_exists,
+        "readable": readable,
+        "items_count": items_count
+    }
+
+
+def api_settings(q=None) -> dict:
+    raw_cfg = {}
+    if CONFIG.exists():
+        try:
+            raw_cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+        except Exception as e:
+            raw_cfg = {"error": str(e)}
+
+    import platform
+    home = Path.home()
+    system_info = {
+        "os": platform.system(),
+        "platform": platform.platform(),
+        "home": str(home),
+        "cwd": str(Path.cwd()),
+        "user": os.environ.get("USERNAME") or os.environ.get("USER") or home.name,
+        "hostname": platform.node(),
+    }
+
+    specs = raw_cfg.get("modules") if isinstance(raw_cfg.get("modules"), list) else []
+    mods_status = []
+    for s in specs:
+        if not isinstance(s, dict):
+            continue
+        mid = str(s.get("id") or "")
+        name = str(s.get("name") or mid)
+        mtype = str(s.get("type", "project"))
+        root = str(s.get("root", ""))
+        root_p = expand(root) if root else None
+        root_exists = bool(root_p and root_p.is_dir())
+
+        mounts = s.get("mounts") or {}
+        mount_details = {}
+        for mk, mv in mounts.items():
+            mp = expand(mv) if mv else None
+            mount_details[mk] = {
+                "raw": str(mv),
+                "resolved": str(mp) if mp else "",
+                "exists": bool(mp and mp.is_dir())
+            }
+
+        notes_dir = str(s.get("notes_dir") or "")
+        np = expand(notes_dir) if notes_dir else None
+        notes_exists = bool(np and np.is_dir())
+        notes_parent_exists = bool(np and np.parent.is_dir())
+
+        mods_status.append({
+            "id": mid,
+            "name": name,
+            "type": mtype,
+            "root": root,
+            "resolved_root": str(root_p) if root_p else "",
+            "root_exists": root_exists,
+            "mounts": mount_details,
+            "notes_dir": notes_dir,
+            "resolved_notes_dir": str(np) if np else "",
+            "notes_dir_exists": notes_exists,
+            "notes_parent_exists": notes_parent_exists,
+            "description": str(s.get("description", ""))
+        })
+
+    suggestions = get_path_suggestions(home)
+
+    return {
+        "port": raw_cfg.get("port", 8765),
+        "config_path": str(CONFIG),
+        "system": system_info,
+        "modules": mods_status,
+        "raw_config": raw_cfg,
+        "suggestions": suggestions,
+        "ollama_status": is_ollama_alive()
+    }
+
+
+def save_settings(data: dict) -> tuple[int, dict]:
+    global MODULES
+    if not isinstance(data, dict):
+        return 400, {"error": "Expected a JSON object."}
+
+    port = data.get("port", 8765)
+    try:
+        port = int(port)
+        if not (1 <= port <= 65535):
+            return 400, {"error": "Port must be an integer between 1 and 65535."}
+    except (ValueError, TypeError):
+        return 400, {"error": "Invalid port number."}
+
+    modules_in = data.get("modules")
+    if not isinstance(modules_in, list):
+        return 400, {"error": "Field 'modules' must be a list."}
+
+    clean_modules = []
+    seen_ids = set()
+    warnings = []
+
+    for i, m in enumerate(modules_in, 1):
+        if not isinstance(m, dict):
+            return 400, {"error": f"Module #{i} must be a JSON object."}
+        mid = str(m.get("id") or "").strip().lower()
+        if not mid or not MODULE_ID_RE.match(mid) or mid in RESERVED_IDS:
+            return 400, {"error": f"Module #{i}: invalid id '{mid}'. Use lowercase letters, numbers, '-' or '_'."}
+        if mid in seen_ids:
+            return 400, {"error": f"Module #{i}: duplicate id '{mid}'."}
+        seen_ids.add(mid)
+
+        name = str(m.get("name") or mid).strip()
+        mtype = str(m.get("type") or "project").strip().lower()
+        if mtype not in MODULE_TYPES:
+            return 400, {"error": f"Module '{mid}': type must be 'course' or 'project'."}
+
+        root = str(m.get("root") or "").strip()
+        if not root:
+            return 400, {"error": f"Module '{mid}': root path is required."}
+
+        root_p = expand(root)
+        if not root_p.is_dir():
+            warnings.append(f"Module '{mid}': root folder not found on disk ({root_p})")
+
+        mounts_in = m.get("mounts") or {}
+        clean_mounts = {}
+        if isinstance(mounts_in, dict):
+            for mk, mv in mounts_in.items():
+                mk_str = str(mk).strip()
+                mv_str = str(mv).strip()
+                if mk_str and mv_str:
+                    if not re.match(r"^[\w.-]+$", mk_str):
+                        return 400, {"error": f"Module '{mid}': invalid mount name '{mk_str}'."}
+                    clean_mounts[mk_str] = mv_str
+                    mp = expand(mv_str)
+                    if not mp.is_dir():
+                        warnings.append(f"Module '{mid}': mount '{mk_str}' folder not found ({mp})")
+
+        notes_dir = str(m.get("notes_dir") or "").strip()
+        if notes_dir:
+            np = expand(notes_dir)
+            if not np.parent.is_dir():
+                warnings.append(f"Module '{mid}': notes parent folder not found ({np.parent})")
+
+        mod_entry = {
+            "id": mid,
+            "name": name,
+            "type": mtype,
+            "root": root
+        }
+        if clean_mounts:
+            mod_entry["mounts"] = clean_mounts
+        if notes_dir:
+            mod_entry["notes_dir"] = notes_dir
+        if m.get("description"):
+            mod_entry["description"] = str(m["description"]).strip()
+
+        clean_modules.append(mod_entry)
+
+    new_cfg = {
+        "port": port,
+        "modules": clean_modules
+    }
+
+    try:
+        tmp_config = CONFIG.with_suffix(".tmp")
+        tmp_config.write_text(json.dumps(new_cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp_config.replace(CONFIG)
+    except Exception as e:
+        return 500, {"error": f"Failed to write config.json: {e}"}
+
+    try:
+        MODULES = load_modules(new_cfg)
+    except Exception as e:
+        warnings.append(f"Modules reloaded with warning: {e}")
+
+    return 200, {
+        "ok": True,
+        "message": "Settings saved successfully and applied live.",
+        "warnings": warnings,
+        "modules": [module_summary(m) for m in MODULES.values()]
+    }
+
+
 API = {"overview": api_overview, "docs": api_docs, "tree": api_tree, "file": api_file, "search": api_search,
        "datasets": api_datasets, "pairs": api_pairs, "pair": api_pair, "runs": api_runs,
        "run_pairs": api_run_pairs, "pairing": api_pairing, "course": api_course, "exercises": api_exercises,
-       "note": api_note, "notes": api_notes, "assistant_status": api_assistant_status}
+       "note": api_note, "notes": api_notes, "assistant_status": api_assistant_status, "settings": api_settings}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1179,6 +1424,8 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             if u.path == "/api/modules":
                 return self.send_json({"modules": [module_summary(m) for m in MODULES.values()]})
+            if u.path in ("/api/settings",) or u.path.endswith("/api/settings"):
+                return self.send_json(api_settings(q))
             head, slash, sub = u.path.lstrip("/").partition("/")
             if head in MODULES:
                 if not slash:  # /ml1 → /ml1/ so relative api/ and raw/ links resolve inside the module
@@ -1188,7 +1435,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 _ctx.module, path = MODULES[head], "/" + sub
             else:
-                _ctx.module, path = next(iter(MODULES.values())), u.path
+                _ctx.module = next(iter(MODULES.values())) if MODULES else None
+                path = u.path
             if path.startswith("/api/"):
                 fn = API.get(path[5:])
                 if not fn:
@@ -1226,14 +1474,28 @@ class Handler(SimpleHTTPRequestHandler):
                 and self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json")
 
     def do_POST(self):  # noqa: N802
-        """POST /<module>/api/note or /<module>/api/assistant/chat."""
+        """POST /<module>/api/note or /<module>/api/assistant/chat, and global settings."""
         u = urlparse(self.path)
         try:
+            if not self.local_request_ok():
+                return self.send_json({"error": "forbidden"}, 403)
+
+            clean_path = u.path.rstrip("/")
+            if clean_path in ("/api/settings",) or clean_path.endswith("/api/settings"):
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length) or b"{}")
+                status, res = save_settings(data if isinstance(data, dict) else {})
+                return self.send_json(res, status)
+
+            if clean_path in ("/api/settings/test_path",) or clean_path.endswith("/api/settings/test_path"):
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length) or b"{}")
+                path_str = data.get("path") if isinstance(data, dict) else ""
+                return self.send_json(test_path(path_str))
+
             head, _, sub = u.path.lstrip("/").partition("/")
             if head not in MODULES:
                 return self.send_json({"error": "unknown module"}, 404)
-            if not self.local_request_ok():
-                return self.send_json({"error": "forbidden"}, 403)
             _ctx.module = MODULES[head]
 
             if sub == "api/note":
@@ -1314,10 +1576,15 @@ class Handler(SimpleHTTPRequestHandler):
 
 def find_repo(root: Path) -> Path:
     """The git repo that holds the project's docs: root itself, or the first child repo with a README."""
+    if not root.is_dir():
+        return root
     if (root / ".git").exists():
         return root
-    kids = sorted(c for c in root.iterdir() if c.is_dir() and (c / ".git").exists())
-    return next((c for c in kids if (c / "README.md").exists()), kids[0] if kids else root)
+    try:
+        kids = sorted(c for c in root.iterdir() if c.is_dir() and (c / ".git").exists())
+        return next((c for c in kids if (c / "README.md").exists()), kids[0] if kids else root)
+    except Exception:
+        return root
 
 
 def slug(name: str) -> str:
@@ -1332,7 +1599,7 @@ def build_module(spec: dict, where: str) -> Module:
         raise ValueError(f"{where}: \"root\" is missing")
     root_p = expand(root)
     if not root_p.is_dir():
-        raise ValueError(f"{where}: root folder not found: {root_p}")
+        print(f"warning: {where}: root folder not found on disk: {root_p}", file=sys.stderr)
     mid = str(spec.get("id") or slug(root_p.name))
     if not MODULE_ID_RE.match(mid) or mid in RESERVED_IDS:
         raise ValueError(f"{where}: id \"{mid}\" must be lowercase letters, digits, - or _ (and not {sorted(RESERVED_IDS)})")
@@ -1344,30 +1611,28 @@ def build_module(spec: dict, where: str) -> Module:
         if not re.match(r"^[\w.-]+$", name):
             raise ValueError(f"{where}: mount name \"{name}\" must be a single folder name")
         p = expand(folder)
-        if p.is_dir():
-            mounts[name] = p
-        else:  # e.g. Google Drive not running: keep the module, skip the mount
-            print(f"warning: {where}: mount \"{name}\" skipped, folder not found: {p}", file=sys.stderr)
+        mounts[name] = p
+        if not p.is_dir():
+            print(f"warning: {where}: mount \"{name}\" folder not found: {p}", file=sys.stderr)
     notes_dir = None
     if spec.get("notes_dir"):
         notes_dir = expand(spec["notes_dir"])
-        if not notes_dir.parent.is_dir():  # created on the first save, but its parent must exist
-            print(f"warning: {where}: notes are off, folder not found: {notes_dir.parent}", file=sys.stderr)
-            notes_dir = None
+        if not notes_dir.parent.is_dir():
+            print(f"warning: {where}: notes folder parent not found: {notes_dir.parent}", file=sys.stderr)
     return Module(mid, spec.get("name") or root_p.name, mtype, root_p,
                   repo=expand(spec["repo"]) if spec.get("repo") else None, mounts=mounts,
                   description=spec.get("description") or "", notes_dir=notes_dir)
 
 
-def load_modules(cfg: dict, a) -> dict[str, Module]:
-    if a.root:  # command line wins: show just that folder
+def load_modules(cfg: dict, a=None) -> dict[str, Module]:
+    if a and getattr(a, "root", None):  # command line wins: show just that folder
         specs = [{"root": a.root, "repo": a.repo, "type": a.type, "id": a.id}]
     elif isinstance(cfg.get("modules"), list):
         specs = cfg["modules"]
     elif cfg.get("root"):  # old single-project config
         specs = [{"root": cfg["root"], "repo": cfg.get("repo"), "type": "project"}]
     else:
-        specs = [{"root": str(Path.cwd()), "type": "project"}]
+        specs = []
     out: dict[str, Module] = {}
     for i, spec in enumerate(specs, 1):
         where = f"module {i}" + (f" ({spec.get('id')})" if isinstance(spec, dict) and spec.get("id") else "")
@@ -1400,7 +1665,7 @@ def main():
     a = ap.parse_args()
     MODULES = load_modules(cfg, a)
     if not MODULES:
-        sys.exit("No usable module: check config.json (see config.example.json).")
+        print(f"Notice: No modules configured or found. Open http://127.0.0.1:{a.port}/#/settings to configure your document paths.", file=sys.stderr)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"TaskDashboard: http://127.0.0.1:{a.port}", flush=True)
     for m in MODULES.values():
