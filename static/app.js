@@ -1731,8 +1731,9 @@ async function viewFiles(path) {
   } else {
     body = `<pre class="code"><code>${withLineNumbers(highlightCode(f.text, f.ext))}</code></pre>`;
   }
+  const isPdf = /\.pdf$/i.test(path);
   const withNotes = MOD.notes && (f.binary || f.ext === ".csv" || f.ext === ".ipynb" || f.ext === ".py" || f.ext === ".sol");
-  $app.innerHTML = `<div class="page" style="max-width:${withNotes ? "1500px" : ""}"><div class="doc-head"><span class="crumbs">${crumbs}</span><span class="row" style="gap:14px"><span>${bytes(f.size)}</span><span>Updated ${ago(f.mtime)}</span>${withNotes ? notesToggle() : ""}<a href="raw/${path}" target="_blank" rel="noopener">Raw file</a></span></div>
+  $app.innerHTML = `<div class="page ${isPdf ? "pdf-file-page" : ""}" style="max-width:${isPdf ? "100%" : withNotes ? "1500px" : ""}"><div class="doc-head"><span class="crumbs">${crumbs}</span><span class="row" style="gap:14px"><span>${bytes(f.size)}</span><span>Updated ${ago(f.mtime)}</span>${withNotes ? notesToggle() : ""}<a href="raw/${path}" target="_blank" rel="noopener">Raw file</a></span></div>
     ${f.truncated ? '<p class="badge pill-warn">Large file: showing the first 2 MB only</p>' : ""}${withNotes ? `<div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer"><div style="min-width:0">${body}</div>${notesAside()}</div>` : body}</div>`;
   if (withNotes) { wireNotesToggle(); notesPanel(path, path.split("/").pop()); }
   const ft = document.getElementById("csvFilter");
@@ -3283,6 +3284,47 @@ async function notesPanel(path, title) {
 }
 
 /* ---------- Course: materials (PDF viewer with notes) ---------- */
+const matSideHiddenKey = () => `taskdashboard:${MOD.id}:materials_side_hidden`;
+const matSideHidden = () => loadPref(matSideHiddenKey(), false);
+const matSideToggle = () => {
+  const hidden = matSideHidden();
+  return `<button class="btn quiet" id="matSideToggle" aria-controls="matSplit" aria-expanded="${!hidden}">${hidden ? "Show sidebar" : "Hide sidebar"}</button>`;
+};
+
+const pdfWidthModeKey = () => "taskdashboard:pdf_width_mode";
+const getPdfWidthMode = () => localStorage.getItem(pdfWidthModeKey()) || "full";
+const pdfWidthGroup = () => {
+  const mode = getPdfWidthMode();
+  return `<div class="btn-group" id="pdfWidthGroup" role="group" aria-label="PDF reading width">
+    <button type="button" class="btn ${mode === "fit" ? "active" : ""}" data-w="fit" title="Fit readable width (1080px)">Fit</button>
+    <button type="button" class="btn ${mode === "wide" ? "active" : ""}" data-w="wide" title="Wide width (1500px)">Wide</button>
+    <button type="button" class="btn ${mode === "full" ? "active" : ""}" data-w="full" title="Full viewport width (100%)">Full</button>
+  </div>`;
+};
+
+function applyPdfWidthMode(mode, customW) {
+  const group = document.getElementById("pdfWidthGroup");
+  if (group) {
+    group.querySelectorAll(".btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.w === mode);
+    });
+  }
+  localStorage.setItem(pdfWidthModeKey(), mode);
+  if (mode === "full") {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", "100%");
+    localStorage.removeItem("taskdashboard:pdf_custom_width");
+  } else if (mode === "wide") {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", "1500px");
+    localStorage.removeItem("taskdashboard:pdf_custom_width");
+  } else if (mode === "fit") {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", "1080px");
+    localStorage.removeItem("taskdashboard:pdf_custom_width");
+  } else if (mode === "custom" && customW) {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", `${customW}px`);
+    localStorage.setItem("taskdashboard:pdf_custom_width", customW);
+  }
+}
+
 async function viewMaterials(path, q) {
   const c = await api("course");
   let noted = new Set();
@@ -3291,30 +3333,59 @@ async function viewMaterials(path, q) {
   const noteMark = (m) => (noted.has(m.path) ? ' <span class="sr">(has notes)</span>' : "");
   const side = groups.map(([k, list]) => `<div class="grp">${KIND_LABEL[k]}</div>` +
     list.map((m) => `<a href="${pdfHref(m.path)}" class="${m.path === path ? "on" : ""} ${noted.has(m.path) ? "has-note" : ""}" title="${esc(m.name)}">${esc(m.title)}${noteMark(m)}</a>`).join("")).join("");
+  
+  const isSideHidden = matSideHidden();
   const sideHtml = `<aside class="side" aria-label="Materials">
     <div class="side-scroll">
-      <input type="search" id="matFilter" placeholder="Filter materials…" aria-label="Filter materials" style="width:100%;margin-bottom:8px">
-      <div class="tree" id="matTree">${side || '<div class="muted small" style="padding:8px">No PDFs found.</div>'}</div>
+      <div class="side-head rail-head" style="margin-bottom:6px">
+        <button class="icon-btn" id="sideToggle" aria-expanded="${!isSideHidden}" aria-controls="matSideBody" title="${isSideHidden ? "Show sidebar" : "Hide sidebar"}" aria-label="${isSideHidden ? "Show sidebar" : "Hide sidebar"}">${isSideHidden ? "»" : "«"}</button>
+        <span class="lbl" style="font-weight:700">Materials</span>
+      </div>
+      <div id="matSideBody">
+        <input type="search" id="matFilter" placeholder="Filter materials…" aria-label="Filter materials" style="width:100%;margin-bottom:8px">
+        <div class="tree" id="matTree">${side || '<div class="muted small" style="padding:8px">No PDFs found.</div>'}</div>
+      </div>
     </div>
     <div class="resizer" data-resize="side" title="Drag to resize sidebar (double-click to reset)"></div>
   </aside>`;
+
   let content;
   if (path) {
     const m = c.materials.find((x) => x.path === path) || { title: path.split("/").pop(), path };
     const file = `raw/${path.split("/").map(enc).join("/")}`;
     const src = `${file}#${q.page ? "page=" + enc(q.page) + "&" : ""}navpanes=0&view=FitH`;
     const topics = c.topics.filter((t) => t.lecture?.path === path || t.tasks.some((x) => x.path === path));
-    content = `<section class="content pdfwrap"><div class="doc-head"><span><b style="color:var(--ink)">${esc(m.title)}</b>${q.page ? ` <span>page ${esc(q.page)}</span>` : ""}</span>
-        <span class="row" style="gap:14px">${topics.length ? `<span>Used in ${topics.map((t) => `<a href="#/?t=${enc(t.id)}" title="${esc(t.title)}">topic ${esc(t.id)}</a>`).join(", ")}</span>` : ""}${MOD.notes ? notesToggle() : ""}<a href="${file}${q.page ? "#page=" + enc(q.page) : ""}" target="_blank" rel="noopener">Open in a new tab</a></span></div>
-      ${MOD.notes ? `<div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer"><iframe class="pdf" src="${src}" title="${esc(m.title)}"></iframe>${notesAside()}</div>`
-        : `<iframe class="pdf" src="${src}" title="${esc(m.title)}"></iframe>`}</section>`;
+    content = `<section class="content pdfwrap">
+      <div class="doc-head">
+        <span><b style="color:var(--ink)">${esc(m.title)}</b>${q.page ? ` <span>page ${esc(q.page)}</span>` : ""}</span>
+        <span class="row" style="gap:10px">
+          ${topics.length ? `<span>Used in ${topics.map((t) => `<a href="#/?t=${enc(t.id)}" title="${esc(t.title)}">topic ${esc(t.id)}</a>`).join(", ")}</span>` : ""}
+          ${matSideToggle()}
+          ${pdfWidthGroup()}
+          ${MOD.notes ? notesToggle() : ""}
+          <a href="${file}${q.page ? "#page=" + enc(q.page) : ""}" target="_blank" rel="noopener">Open in a new tab</a>
+        </span>
+      </div>
+      <div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer">
+        <div class="pdf-pane">
+          <iframe class="pdf" src="${src}" title="${esc(m.title)}"></iframe>
+          <div class="resizer resizer-right" data-resize="pdf" title="Drag to resize middle content (double-click to reset)"></div>
+        </div>
+        ${MOD.notes ? notesAside() : ""}
+      </div>
+    </section>`;
   } else {
     const numbered = ["lecture", "sheet", "solution", "tutorial"];
     const nums = [...new Set(c.materials.filter((m) => m.num != null && numbered.includes(m.kind)).map((m) => m.num))].sort((a, b) => a - b);
     const cell = (kind, n) => { const ms = c.materials.filter((x) => x.kind === kind && x.num === n); return ms.length ? ms.map((m) => `<a href="${pdfHref(m.path)}" class="${noted.has(m.path) ? "has-note" : ""}">${esc(m.title)}${noteMark(m)}</a>`).join("<br>") : '<span class="muted">–</span>'; };
     const other = c.materials.filter((m) => !(m.num != null && numbered.includes(m.kind)));
     const kf = q.kind;
-    content = `<section class="content"><h1>Materials</h1><p class="lead">${c.materials.length} PDFs in this course. Open one to read it${MOD.notes ? " and take notes next to it; notes are saved to your Obsidian vault" : ""}.</p>
+    content = `<section class="content">
+      <div class="doc-head">
+        <h1>Materials</h1>
+        <span class="row">${matSideToggle()}</span>
+      </div>
+      <p class="lead">${c.materials.length} PDFs in this course. Open one to read it${MOD.notes ? " and take notes next to it; notes are saved to your Obsidian vault" : ""}.</p>
       ${nums.length && (!kf || numbered.includes(kf)) ? `<div class="tbl-wrap" style="margin-top:18px"><table><thead><tr><th class="num">Week</th><th>Lecture</th><th>Exercise sheet</th><th>Solution</th><th>Tutorial</th></tr></thead><tbody>
         ${nums.map((n) => `<tr><td class="num muted">${n}</td><td>${cell("lecture", n)}</td><td>${cell("sheet", n)}</td><td>${cell("solution", n)}</td><td>${cell("tutorial", n)}</td></tr>`).join("")}</tbody></table></div>` : ""}
       ${["exam", "other", ...numbered].map((k) => [k, other.filter((m) => m.kind === k)]).filter(([k, l]) => l.length && (!kf || kf === k)).map(([k, l]) =>
@@ -3322,7 +3393,45 @@ async function viewMaterials(path, q) {
       ${noted.size ? `<p class="muted small" style="margin-top:20px"><span class="has-note"></span> marks files with notes.</p>` : ""}
     </section>`;
   }
-  $app.innerHTML = `<div class="split">${sideHtml}${content}</div>`;
+
+  $app.innerHTML = `<div class="split ${isSideHidden ? "side-hidden" : ""}" id="matSplit">${sideHtml}${content}</div>`;
+
+  const wireSide = () => {
+    const toggle = () => {
+      const split = document.getElementById("matSplit");
+      if (!split) return;
+      const hidden = !split.classList.contains("side-hidden");
+      split.classList.toggle("side-hidden", hidden);
+      savePref(matSideHiddenKey(), hidden);
+      const topBtn = document.getElementById("matSideToggle");
+      if (topBtn) {
+        topBtn.textContent = hidden ? "Show sidebar" : "Hide sidebar";
+        topBtn.setAttribute("aria-expanded", String(!hidden));
+      }
+      const sideBtn = document.getElementById("sideToggle");
+      if (sideBtn) {
+        sideBtn.textContent = hidden ? "»" : "«";
+        sideBtn.title = hidden ? "Show sidebar" : "Hide sidebar";
+        sideBtn.setAttribute("aria-label", hidden ? "Show sidebar" : "Hide sidebar");
+        sideBtn.setAttribute("aria-expanded", String(!hidden));
+      }
+    };
+    document.getElementById("sideToggle")?.addEventListener("click", toggle);
+    document.getElementById("matSideToggle")?.addEventListener("click", toggle);
+  };
+  wireSide();
+
+  const wireWidth = () => {
+    const group = document.getElementById("pdfWidthGroup");
+    if (!group) return;
+    group.querySelectorAll(".btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyPdfWidthMode(btn.dataset.w);
+      });
+    });
+  };
+  wireWidth();
+
   const tree = document.getElementById("matTree");
   const on = tree.querySelector("a.on"), sideEl = tree.closest(".side-scroll") || tree.closest(".side");
   window.scrollTo(0, 0);
@@ -3341,6 +3450,18 @@ function initLayoutResizers() {
   if (sideW) document.documentElement.style.setProperty("--side-w", `${sideW}px`);
   const notesW = localStorage.getItem("taskdashboard:notes_width");
   if (notesW) document.documentElement.style.setProperty("--notes-w", `${notesW}px`);
+
+  const pdfMode = localStorage.getItem("taskdashboard:pdf_width_mode") || "full";
+  const pdfCustom = localStorage.getItem("taskdashboard:pdf_custom_width");
+  if (pdfMode === "custom" && pdfCustom) {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", `${pdfCustom}px`);
+  } else if (pdfMode === "wide") {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", "1500px");
+  } else if (pdfMode === "fit") {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", "1080px");
+  } else {
+    document.documentElement.style.setProperty("--pdf-wrap-max-w", "100%");
+  }
 
   let activeResizer = null;
   let startX = 0;
@@ -3368,6 +3489,9 @@ function initLayoutResizers() {
     } else if (resizeType === "drawer") {
       const el = document.getElementById("assistantDrawerPanel");
       startW = el ? el.getBoundingClientRect().width : 480;
+    } else if (resizeType === "pdf") {
+      const el = document.querySelector(".pdf-pane") || document.querySelector(".content.pdfwrap");
+      startW = el ? el.getBoundingClientRect().width : 1100;
     }
     document.body.classList.add("is-resizing");
   });
@@ -3391,6 +3515,13 @@ function initLayoutResizers() {
       const newW = Math.min(900, Math.max(300, Math.round(startW - dx)));
       const el = document.getElementById("assistantDrawerPanel");
       if (el) el.style.width = `${newW}px`;
+    } else if (resizeType === "pdf") {
+      const maxAllowed = window.innerWidth - 60;
+      const newW = Math.min(maxAllowed, Math.max(500, Math.round(startW + dx)));
+      document.documentElement.style.setProperty("--pdf-wrap-max-w", `${newW}px`);
+      localStorage.setItem("taskdashboard:pdf_custom_width", newW);
+      localStorage.setItem("taskdashboard:pdf_width_mode", "custom");
+      document.querySelectorAll("#pdfWidthGroup .btn").forEach((b) => b.classList.remove("active"));
     }
   });
 
@@ -3418,6 +3549,8 @@ function initLayoutResizers() {
     } else if (type === "notes") {
       document.documentElement.style.removeProperty("--notes-w");
       localStorage.removeItem("taskdashboard:notes_width");
+    } else if (type === "pdf") {
+      applyPdfWidthMode("full");
     }
   });
 }
