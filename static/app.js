@@ -94,29 +94,537 @@ function restoreMath(html, store) {
   return res.replace(/<p>\s*(<div class="katex-display-wrap"[\s\S]*?<\/div>)\s*<\/p>/g, "$1");
 }
 
+/* Interactive ML & Math Glossary dictionary */
+const GLOSSARY = {
+  "intractable": {
+    title: "Intractable Problem / Sum",
+    category: "Computational Math",
+    short: "A mathematical problem or calculation that cannot be solved directly in closed form or computed in reasonable time.",
+    formula: "\\ln p(x) = \\ln \\left( \\sum_{k=1}^K \\pi_k \\mathcal{N}(x \\mid \\mu_k, \\Sigma_k) \\right)",
+    detail: "In Gaussian Mixture Models (Topic 5), the log-likelihood puts a sum over components inside the natural logarithm. Unlike a product, the logarithm of a sum cannot be broken apart into separate terms, making direct analytical differentiation mathematically impossible. The Expectation-Maximization (EM) algorithm solves this iteratively.",
+    slug: "intractable"
+  },
+  "lagrange": {
+    title: "Lagrange Multipliers",
+    category: "Optimization",
+    short: "A method to find the maximum or minimum of a function subject to equality constraints (such as forcing a direction vector to maintain unit length).",
+    formula: "\\mathcal{L}(u, \\lambda) = u^\\top S u - \\lambda (u^\\top u - 1) \\implies S u = \\lambda u",
+    detail: "Without constraints, maximizing projected variance would send the vector length to infinity. The constraint u^T u = 1 keeps u on a unit sphere. Geometrically, the optimum occurs where the objective function contour touches the constraint boundary, meaning their gradient vectors point in the exact same direction: ∇f = λ ∇g.",
+    slug: "lagrange-multipliers"
+  },
+  "kkt-conditions": {
+    title: "KKT Conditions (Karush-Kuhn-Tucker)",
+    category: "Optimization",
+    short: "A generalization of Lagrange multipliers for inequality constraints (g_i(x) ≤ 0) that identifies which constraints are active.",
+    formula: "\\alpha_i \\big[ y_i(w^\\top x_i + b) - 1 \\big] = 0, \\quad \\alpha_i \\ge 0",
+    detail: "The key equation is complementary slackness: either a data point pushes right up against the margin boundary and has positive pressure α_i > 0 (a Support Vector!), or it sits safely inside and its multiplier is zero (α_i = 0), contributing nothing to the decision boundary.",
+    slug: "kkt-conditions"
+  },
+  "loss-function": {
+    title: "Loss Function & Cost",
+    category: "Core ML",
+    short: "A penalty rule L(y, ŷ) measuring how bad a single prediction ŷ is compared to the true label y.",
+    formula: "L_{0-1}(y, \\hat{y}) = \\begin{cases} 0 & \\text{if } y = \\hat{y} \\\\ 1 & \\text{if } y \\ne \\hat{y} \\end{cases}",
+    detail: "In classification, the standard choice is 0-1 loss (0 penalty if correct, 1 penalty if wrong). In regression, it is squared loss (y - ŷ)^2. The goal of machine learning is to find model parameters that minimize the expected loss (Risk) over all future data points.",
+    slug: "loss-functions"
+  },
+  "risk": {
+    title: "Risk & Expected Loss",
+    category: "Bayes Decision Theory",
+    short: "The overall expected penalty of a decision rule across all possible data points and ground-truth classes.",
+    formula: "R(\\alpha_i \\mid x) = \\sum_{j=1}^K \\lambda_{ij} P(\\omega_j \\mid x)",
+    detail: "Under symmetric 0-1 loss (λ_ii = 0, λ_ij = 1), minimizing conditional risk is mathematically identical to choosing whichever class has the highest posterior probability P(ω_k | x) (Maximum A Posteriori).",
+    slug: "risk-expected-loss"
+  },
+  "bayes-error": {
+    title: "Bayes Error (Irreducible Error)",
+    category: "Bayes Decision Theory",
+    short: "The absolute lowest error rate achievable by any possible classifier on the true data distributions.",
+    formula: "P(\\text{Error}) = \\int \\min\\big(P(\\omega_1 \\mid x), P(\\omega_2 \\mid x)\\big) p(x)\\,dx",
+    detail: "The Bayes error is called 'irreducible' because it arises from natural overlap between class distributions (e.g. both sick and healthy patients can have 37.0°C body temperature). No machine learning model—regardless of complexity or training data—can ever achieve an error rate lower than the Bayes error on those features.",
+    slug: "bayes-error"
+  },
+  "convex-function": {
+    title: "Convex Function & Optimization",
+    category: "Optimization",
+    short: "A bowl-shaped function where any line segment connecting two points on the graph lies on or above the curve.",
+    formula: "f(\\alpha x + (1-\\alpha) y) \\le \\alpha f(x) + (1-\\alpha) f(y), \\quad \\alpha \\in [0, 1]",
+    detail: "In convex optimization (such as SVM or Ridge regression), every local minimum is guaranteed to be a global minimum. There are no deceptive dips or saddle points. In contrast, non-convex objectives (like K-Means) can get trapped in bad local minima.",
+    slug: "convex-concave"
+  },
+  "concave-function": {
+    title: "Concave Function",
+    category: "Optimization",
+    short: "An upside-down bowl function. Every local maximum is guaranteed to be a global maximum.",
+    formula: "\\ln(\\mathbb{E}[X]) \\ge \\mathbb{E}[\\ln X] \\quad \\text{(Jensen's inequality)}",
+    detail: "The natural logarithm ln(x) is strictly concave. This property is used in Jensen's inequality to establish the Evidence Lower Bound (ELBO) in the Expectation-Maximization (EM) algorithm.",
+    slug: "convex-concave"
+  },
+  "norm": {
+    title: "Vector Norm (||w||)",
+    category: "Linear Algebra",
+    short: "A function that measures the geometric length, magnitude, or size of a vector.",
+    formula: "\\|w\\|_2 = \\sqrt{w_1^2 + w_2^2 + \\dots + w_d^2} = \\sqrt{w^\\top w}",
+    detail: "The Euclidean L2 norm is ||w||_2. In SVM, the geometric margin is M = 1/||w||, so maximizing margin is equivalent to minimizing ||w||^2. In Ridge regression, ||w||_2^2 shrinks weights. In Lasso, the L1 norm ||w||_1 = ∑|w_i| forces coefficients to become exactly zero (sparsity).",
+    slug: "vector-norms"
+  },
+  "invertible-matrix": {
+    title: "Invertible Matrix (Non-Singular)",
+    category: "Linear Algebra",
+    short: "A square matrix A that has an inverse A^-1 such that A A^-1 = I.",
+    formula: "A A^{-1} = A^{-1} A = I \\iff \\det(A) \\ne 0",
+    detail: "A matrix is invertible if and only if its determinant is non-zero and its columns are linearly independent (full rank). In Ordinary Least Squares regression, computing the optimal weights requires inverting X^T X.",
+    slug: "invertible-singular"
+  },
+  "singular-matrix": {
+    title: "Singular Matrix (Non-Invertible)",
+    category: "Linear Algebra",
+    short: "A square matrix that has no inverse because its determinant is zero (det(A) = 0).",
+    formula: "\\det(A) = 0 \\implies A^{-1} \\text{ does not exist}",
+    detail: "A matrix becomes singular when its columns are linearly dependent (e.g. redundant features) or when there are more features than data points (d > N). Ridge regression fixes singularity by adding λI to X^T X, making it strictly positive definite and invertible.",
+    slug: "invertible-singular"
+  },
+  "eigenvalues-eigenvectors": {
+    title: "Eigenvalues & Eigenvectors",
+    category: "Linear Algebra",
+    short: "Special vectors whose direction does not change when multiplied by a matrix—they are only stretched by a scalar λ.",
+    formula: "S u = \\lambda u \\quad (u \\ne 0)",
+    detail: "In PCA, the eigenvectors of the covariance matrix S point along the principal axes of maximum variance, and their corresponding eigenvalues λ equal the amount of variance captured along those axes.",
+    slug: "eigenvalues-eigenvectors"
+  },
+  "covariance-matrix": {
+    title: "Covariance Matrix (Σ, S)",
+    category: "Probability & Statistics",
+    short: "A symmetric matrix where diagonal entries are feature variances and off-diagonal entries measure how features vary together.",
+    formula: "S = \\frac{1}{N} \\sum_{i=1}^N (x_i - \\bar{x})(x_i - \\bar{x})^\\top",
+    detail: "If two classes share the same covariance matrix, their Bayes decision boundary is a straight line. If they have different covariances, the quadratic terms do not cancel, producing a curved (quadratic) boundary.",
+    slug: "covariance-matrix"
+  },
+  "likelihood-ratio": {
+    title: "Likelihood Ratio",
+    category: "Bayes Decision Theory",
+    short: "The ratio p(x | ω_1) / p(x | ω_2) comparing how typical observation x is under class 1 versus class 2.",
+    formula: "\\frac{p(x \\mid \\omega_1)}{p(x \\mid \\omega_2)} > \\frac{P(\\omega_2)}{P(\\omega_1)} \\cdot \\frac{\\lambda_{12} - \\lambda_{22}}{\\lambda_{21} - \\lambda_{11}}",
+    detail: "When priors and costs are equal, you predict class 1 if this ratio exceeds 1. Taking the natural log turns products into sums, often yielding a linear decision boundary a^T x + b > 0.",
+    slug: "likelihood-ratio"
+  },
+  "unbiased-estimator": {
+    title: "Unbiased Estimator & Bessel's Correction",
+    category: "Parameter Estimation",
+    short: "An estimator whose average (expected value) over all possible datasets equals the true ground-truth parameter.",
+    formula: "s^2 = \\frac{1}{N-1} \\sum_{i=1}^N (x_i - \\bar{x})^2, \\quad \\mathbb{E}[s^2] = \\sigma^2",
+    detail: "The sample mean is unbiased: E[x̄] = μ. However, dividing sample variance by N is biased because differences are measured from the estimated mean rather than the true mean: E[s^2] = ((N-1)/N) σ^2. Dividing by N-1 (Bessel's correction) restores unbiasedness.",
+    slug: "unbiased-estimators"
+  },
+  "hyperplane": {
+    title: "Hyperplane & Normal Vector (w)",
+    category: "Linear Classifiers",
+    short: "A flat boundary separating a space into two sides. In 2D it is a line; in 3D it is a plane; in d-dimensions it is a hyperplane.",
+    formula: "w^\\top x + b = 0",
+    detail: "The weight vector w is perpendicular (normal) to the boundary. The scalar b controls how far the boundary is offset from the coordinate origin. Any point's signed distance to the hyperplane is (w^T x + b) / ||w||.",
+    slug: "hyperplanes"
+  },
+  "margin": {
+    title: "Geometric Margin in SVM",
+    category: "Linear Classifiers",
+    short: "The shortest physical distance from the decision boundary to the closest training data points.",
+    formula: "M = \\frac{1}{\\|w\\|_2}, \\quad \\text{Street width} = \\frac{2}{\\|w\\|_2}",
+    detail: "In hard-margin SVM, data points must satisfy y_i(w^T x_i + b) ≥ 1. The geometric margin is M = 1/||w||. Maximizing this safety buffer is equivalent to minimizing (1/2) ||w||^2.",
+    slug: "margin"
+  },
+  "sparsity": {
+    title: "Sparsity & L1 Regularization",
+    category: "Regression",
+    short: "A model property where many feature weights are driven to exactly zero, effectively performing automatic feature selection.",
+    formula: "\\min_w \\|y - X w\\|^2 + \\lambda \\sum_{j=1}^d |w_j|",
+    detail: "Lasso (L1 penalty) produces sparse weight vectors because its diamond-shaped constraint region has sharp corners along the coordinate axes, causing the elliptical loss contours to touch where coefficients are zero.",
+    slug: "sparsity-lasso"
+  },
+  "condition-number": {
+    title: "Condition Number & Collinearity",
+    category: "Linear Algebra & Regression",
+    short: "A ratio measuring how sensitive matrix inversion is to small numerical variations or noise in the data.",
+    formula: "\\kappa(X^\\top X) = \\frac{\\lambda_{\\max}(X^\\top X)}{\\lambda_{\\min}(X^\\top X)}",
+    detail: "If features are highly correlated (collinear), the smallest eigenvalue approaches zero, causing the condition number to blow up. This makes Ordinary Least Squares weights explode. Ridge regression adds λI, lifting the smallest eigenvalue and stabilizing inversion.",
+    slug: "condition-number"
+  },
+  "expectation-maximization": {
+    title: "Expectation-Maximization (EM)",
+    category: "Clustering & Latent Variables",
+    short: "An iterative algorithm to find maximum likelihood estimates when some variables (like cluster identities) are hidden (latent).",
+    formula: "\\gamma_{nk} = \\frac{\\pi_k \\mathcal{N}(x_n \\mid \\mu_k, \\Sigma_k)}{\\sum_j \\pi_j \\mathcal{N}(x_n \\mid \\mu_j, \\Sigma_j)}",
+    detail: "In the E-step, compute the soft responsibility γ_nk that cluster k generated point n. In the M-step, update parameters (centers μ_k, covariances Σ_k, priors π_k) using these responsibilities as weights. Repeat until convergence.",
+    slug: "expectation-maximization"
+  },
+  "fisher-criterion": {
+    title: "Fisher Criterion & Scatter Matrices",
+    category: "Linear Classifiers",
+    short: "A criterion maximizing the ratio of between-class scatter to within-class scatter after 1D projection.",
+    formula: "J(w) = \\frac{w^\\top S_B w}{w^\\top S_W w} \\implies w^* \\propto S_W^{-1}(m_2 - m_1)",
+    detail: "Between-class scatter S_B measures separation between class centers. Within-class scatter S_W measures variance within each class. Maximizing J(w) yields w ∝ S_W^-1 (m_2 - m_1), which rotates the projection line away from internal noise.",
+    slug: "fisher-lda"
+  },
+  "residual-sum-of-squares": {
+    title: "Residual Sum of Squares (RSS)",
+    category: "Regression",
+    short: "The sum of squared differences between actual targets y_i and model predictions ŷ_i.",
+    formula: "\\text{RSS}(w) = \\sum_{i=1}^N (y_i - w^\\top x_i)^2 = \\|y - X w\\|^2",
+    detail: "In matrix notation, RSS(w) = ||y - X w||^2. It is the fundamental loss function of Ordinary Least Squares (OLS) regression.",
+    slug: "residual-sum-of-squares"
+  },
+  "normal-equations": {
+    title: "Normal Equations",
+    category: "Regression",
+    short: "The system of linear equations X^T X w = X^T y that minimizes the squared error in linear regression.",
+    formula: "X^\\top X w = X^\\top y \\implies \\hat{w} = (X^\\top X)^{-1} X^\\top y",
+    detail: "Obtained by setting the gradient of the RSS loss to zero: ∇_w ||X w - y||^2 = 2 X^T X w - 2 X^T y = 0. If X^T X is invertible, solving this gives the exact OLS weight vector.",
+    slug: "normal-equations"
+  },
+  "quadratic-programming": {
+    title: "Quadratic Programming (QP)",
+    category: "Optimization",
+    short: "The mathematical optimization of a quadratic objective function subject to linear equality and inequality constraints.",
+    formula: "\\min_x \\frac{1}{2} x^\\top Q x + c^\\top x \\quad \\text{s.t.} \\quad A x \\le b, \\; E x = d",
+    detail: "The SVM dual optimization problem is a convex Quadratic Program. Box-constrained linear regression is also a QP. Because the quadratic matrix is positive semi-definite, standard solvers find the global optimum efficiently.",
+    slug: "quadratic-programming"
+  },
+  "gaussian-mixture-model": {
+    title: "Gaussian Mixture Model (GMM)",
+    category: "Clustering & Density Estimation",
+    short: "A probabilistic model that represents complex data as a weighted sum of several bell-shaped Gaussian distributions.",
+    formula: "p(x) = \\sum_{k=1}^K \\pi_k \\mathcal{N}(x \\mid \\mu_k, \\Sigma_k), \\quad \\sum_{k=1}^K \\pi_k = 1",
+    detail: "Each Gaussian component k has its own prior π_k, center μ_k, and covariance matrix Σ_k. Unlike hard K-Means, GMM provides soft probabilities of cluster membership.",
+    slug: "gaussian-mixtures"
+  },
+  "mle-estimation": {
+    title: "Maximum Likelihood Estimation (MLE)",
+    category: "Parameter Estimation",
+    short: "A method that chooses parameter values that make the observed training data as probable as possible.",
+    formula: "\\hat{\\theta}_{\\text{MLE}} = \\arg\\max_\\theta \\sum_{i=1}^N \\ln p(x_i \\mid \\theta)",
+    detail: "Assumes zero prior beliefs about the parameters. Solved using the 4-step recipe: Likelihood product → Log-likelihood sum → Derivative = 0 → Solve for θ.",
+    slug: "mle-map"
+  },
+  "map-estimation": {
+    title: "Maximum A Posteriori (MAP)",
+    category: "Parameter Estimation",
+    short: "A method that estimates parameters by balancing observed data likelihood against a prior belief p(θ).",
+    formula: "\\hat{\\theta}_{\\text{MAP}} = \\arg\\max_\\theta \\left[ \\sum_{i=1}^N \\ln p(x_i \\mid \\theta) + \\ln p(\\theta) \\right]",
+    detail: "MAP equals MLE plus a log-prior term. The prior acts as regularizer or virtual observations, preventing extreme conclusions when sample size N is small.",
+    slug: "mle-map"
+  },
+  "prior-probability": {
+    title: "Prior Probability P(ω)",
+    category: "Probability & Bayes",
+    short: "The baseline probability of a class or hypothesis before observing any data or evidence.",
+    formula: "P(\\omega_k) \\in [0, 1], \\quad \\sum_{k=1}^K P(\\omega_k) = 1",
+    detail: "In email spam filtering, if 20% of all incoming emails are spam, the prior is P(Spam) = 0.20. In Bayes decision theory, higher priors raise the decision threshold for competing classes.",
+    slug: "prior-posterior"
+  },
+  "posterior-probability": {
+    title: "Posterior Probability P(ω | x)",
+    category: "Probability & Bayes",
+    short: "The updated probability of a class after observing evidence x, calculated using Bayes' rule.",
+    formula: "P(\\omega_k \\mid x) = \\frac{p(x \\mid \\omega_k) P(\\omega_k)}{p(x)}",
+    detail: "Combines prior knowledge and observed likelihood. The Bayes optimal classifier always chooses whichever class has the highest posterior probability.",
+    slug: "prior-posterior"
+  },
+  "k-means": {
+    title: "K-Means Clustering",
+    category: "Clustering",
+    short: "An iterative hard-clustering algorithm that partitions data into K clusters by minimizing the sum of squared distances to cluster centroids.",
+    formula: "J = \\sum_{n=1}^N \\sum_{k=1}^K r_{nk} \\|x_n - \\mu_k\\|^2",
+    detail: "K-Means alternates between assignment (assign each point to the closest centroid) and update (move centroid to the mean of its assigned points). Because the objective is non-convex, it converges to a local minimum that depends on initialization.",
+    slug: "k-means"
+  }
+};
+
+const GLOSSARY_PHRASES = [
+  { phrase: "Karush-Kuhn-Tucker", key: "kkt-conditions" },
+  { phrase: "KKT conditions", key: "kkt-conditions" },
+  { phrase: "KKT condition", key: "kkt-conditions" },
+  { phrase: "complementary slackness", key: "kkt-conditions" },
+  { phrase: "Expectation-Maximization", key: "expectation-maximization" },
+  { phrase: "EM algorithm", key: "expectation-maximization" },
+  { phrase: "Residual Sum of Squares", key: "residual-sum-of-squares" },
+  { phrase: "Ordinary Least Squares", key: "residual-sum-of-squares" },
+  { phrase: "Lagrange multipliers", key: "lagrange" },
+  { phrase: "Lagrange multiplier", key: "lagrange" },
+  { phrase: "Gaussian Mixture Model", key: "gaussian-mixture-model" },
+  { phrase: "Gaussian Mixture Models", key: "gaussian-mixture-model" },
+  { phrase: "Gaussian mixtures", key: "gaussian-mixture-model" },
+  { phrase: "Maximum Likelihood Estimation", key: "mle-estimation" },
+  { phrase: "Maximum Likelihood", key: "mle-estimation" },
+  { phrase: "Maximum A Posteriori", key: "map-estimation" },
+  { phrase: "within-class scatter", key: "fisher-criterion" },
+  { phrase: "between-class scatter", key: "fisher-criterion" },
+  { phrase: "Fisher's LDA", key: "fisher-criterion" },
+  { phrase: "Fisher criterion", key: "fisher-criterion" },
+  { phrase: "Fisher discriminant", key: "fisher-criterion" },
+  { phrase: "Bessel's correction", key: "unbiased-estimator" },
+  { phrase: "unbiased estimator", key: "unbiased-estimator" },
+  { phrase: "unbiased estimators", key: "unbiased-estimator" },
+  { phrase: "irreducible error", key: "bayes-error" },
+  { phrase: "Bayes error", key: "bayes-error" },
+  { phrase: "geometric margin", key: "margin" },
+  { phrase: "support vectors", key: "margin" },
+  { phrase: "support vector", key: "margin" },
+  { phrase: "condition number", key: "condition-number" },
+  { phrase: "multicollinearity", key: "condition-number" },
+  { phrase: "ill-conditioned", key: "condition-number" },
+  { phrase: "quadratic programming", key: "quadratic-programming" },
+  { phrase: "quadratic program", key: "quadratic-programming" },
+  { phrase: "likelihood ratio", key: "likelihood-ratio" },
+  { phrase: "likelihood ratios", key: "likelihood-ratio" },
+  { phrase: "posterior probability", key: "posterior-probability" },
+  { phrase: "prior probability", key: "prior-probability" },
+  { phrase: "loss function", key: "loss-function" },
+  { phrase: "loss functions", key: "loss-function" },
+  { phrase: "0-1 loss", key: "loss-function" },
+  { phrase: "convex optimization", key: "convex-function" },
+  { phrase: "convex functions", key: "convex-function" },
+  { phrase: "convex function", key: "convex-function" },
+  { phrase: "concave functions", key: "concave-function" },
+  { phrase: "concave function", key: "concave-function" },
+  { phrase: "covariance matrix", key: "covariance-matrix" },
+  { phrase: "sample covariance", key: "covariance-matrix" },
+  { phrase: "Normal Equations", key: "normal-equations" },
+  { phrase: "normal equations", key: "normal-equations" },
+  { phrase: "invertible matrix", key: "invertible-matrix" },
+  { phrase: "matrix inversion", key: "invertible-matrix" },
+  { phrase: "singular matrix", key: "singular-matrix" },
+  { phrase: "intractable sum", key: "intractable" },
+  { phrase: "intractable", key: "intractable" },
+  { phrase: "sparse weights", key: "sparsity" },
+  { phrase: "sparsity", key: "sparsity" },
+  { phrase: "Euclidean norm", key: "norm" },
+  { phrase: "vector norm", key: "norm" },
+  { phrase: "L2-norm", key: "norm" },
+  { phrase: "L1-norm", key: "norm" },
+  { phrase: "eigenvalues", key: "eigenvalues-eigenvectors" },
+  { phrase: "eigenvalue", key: "eigenvalues-eigenvectors" },
+  { phrase: "eigenvectors", key: "eigenvalues-eigenvectors" },
+  { phrase: "eigenvector", key: "eigenvalues-eigenvectors" },
+  { phrase: "Lagrangian", key: "lagrange" },
+  { phrase: "linear classifiers", key: "hyperplane" },
+  { phrase: "linear classifier", key: "hyperplane" },
+  { phrase: "hyperplanes", key: "hyperplane" },
+  { phrase: "hyperplane", key: "hyperplane" },
+  { phrase: "normal vector", key: "hyperplane" },
+  { phrase: "non-convex", key: "convex-function" },
+  { phrase: "convexity", key: "convex-function" },
+  { phrase: "invertible", key: "invertible-matrix" },
+  { phrase: "singular", key: "singular-matrix" },
+  { phrase: "unbiased", key: "unbiased-estimator" },
+  { phrase: "K-means", key: "k-means" },
+  { phrase: "K-Means", key: "k-means" },
+  { phrase: "centroids", key: "k-means" },
+  { phrase: "centroid", key: "k-means" }
+];
+
+function autoLinkGlossary(root) {
+  const BLOCKS = root.querySelectorAll("p, li, td, th, blockquote");
+  BLOCKS.forEach((block) => {
+    const textNodes = [];
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        let p = node.parentElement;
+        while (p && p !== block) {
+          const tag = p.tagName.toLowerCase();
+          if (tag === "a" || tag === "code" || tag === "pre" || tag === "button" ||
+              p.classList.contains("katex") || p.classList.contains("term-lookup") ||
+              p.classList.contains("copy-formula-btn")) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          p = p.parentElement;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+    const matchedKeysInBlock = new Set();
+    for (const tn of textNodes) {
+      if (!tn.parentElement) continue;
+      let text = tn.nodeValue;
+      if (!text || text.trim().length < 3) continue;
+
+      for (const item of GLOSSARY_PHRASES) {
+        if (matchedKeysInBlock.has(item.key)) continue;
+        const escPhrase = item.phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const rx = new RegExp(`\\b(${escPhrase})\\b`, "i");
+        const match = rx.exec(text);
+        if (match) {
+          matchedKeysInBlock.add(item.key);
+          const before = text.slice(0, match.index);
+          const matchedText = match[0];
+          const after = text.slice(match.index + matchedText.length);
+
+          const termBtn = document.createElement("button");
+          termBtn.type = "button";
+          termBtn.className = "term-lookup";
+          termBtn.dataset.term = item.key;
+          termBtn.setAttribute("role", "button");
+          const tInfo = GLOSSARY[item.key];
+          termBtn.title = tInfo ? `Look up: ${tInfo.title}` : `Look up term`;
+          termBtn.textContent = matchedText;
+
+          const frag = document.createDocumentFragment();
+          if (before) frag.appendChild(document.createTextNode(before));
+          frag.appendChild(termBtn);
+          if (after) frag.appendChild(document.createTextNode(after));
+
+          tn.parentNode.replaceChild(frag, tn);
+          break;
+        }
+      }
+    }
+  });
+}
+
+let activePopoverAnchor = null;
+
+function hideGlossaryPopover() {
+  const p = document.getElementById("activeGlossaryPopover");
+  if (p) p.remove();
+  activePopoverAnchor = null;
+}
+
+function showGlossaryPopover(termKey, anchorEl) {
+  if (activePopoverAnchor === anchorEl) {
+    hideGlossaryPopover();
+    return;
+  }
+  hideGlossaryPopover();
+
+  const term = GLOSSARY[termKey];
+  if (!term) return;
+
+  activePopoverAnchor = anchorEl;
+  const popover = document.createElement("div");
+  popover.className = "glossary-popover";
+  popover.id = "activeGlossaryPopover";
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-modal", "false");
+  popover.setAttribute("aria-label", term.title);
+
+  let formulaHtml = "";
+  if (term.formula) {
+    let rendered = term.formula;
+    if (window.katex) {
+      try {
+        rendered = katex.renderToString(term.formula, { displayMode: true, throwOnError: false });
+      } catch (e) {
+        rendered = esc(term.formula);
+      }
+    }
+    formulaHtml = `<div class="glossary-formula">${rendered}</div>`;
+  }
+
+  popover.innerHTML = `
+    <div class="glossary-popover-header">
+      <div class="glossary-popover-title-row">
+        <span class="glossary-badge">${esc(term.category)}</span>
+        <h3 class="glossary-popover-title">${esc(term.title)}</h3>
+      </div>
+      <button type="button" class="glossary-close-btn" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="glossary-popover-body">
+      <p class="glossary-short"><strong>Intuition:</strong> ${esc(term.short)}</p>
+      ${formulaHtml}
+      <p class="glossary-detail">${esc(term.detail)}</p>
+    </div>
+    <div class="glossary-popover-footer">
+      <a href="#/docs/notes/glossary.md?a=${esc(term.slug)}" class="glossary-more-link">
+        Open Full Definition in Glossary <span>→</span>
+      </a>
+    </div>
+  `;
+
+  popover.querySelector(".glossary-close-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    hideGlossaryPopover();
+    anchorEl.focus();
+  });
+
+  popover.querySelector(".glossary-more-link").addEventListener("click", () => {
+    hideGlossaryPopover();
+  });
+
+  document.body.appendChild(popover);
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popRect = popover.getBoundingClientRect();
+
+  let left = rect.left + (rect.width / 2) - (popRect.width / 2);
+  if (left < 12) left = 12;
+  if (left + popRect.width > window.innerWidth - 12) {
+    left = window.innerWidth - popRect.width - 12;
+  }
+
+  let top;
+  const spaceBelow = window.innerHeight - rect.bottom;
+  const spaceAbove = rect.top;
+  if (spaceBelow >= popRect.height + 8 || spaceBelow >= spaceAbove) {
+    top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - 12) {
+      top = Math.max(12, window.innerHeight - popRect.height - 12);
+    }
+  } else {
+    top = rect.top - popRect.height - 8;
+    if (top < 12) top = 12;
+  }
+
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+}
+
 document.addEventListener("click", (e) => {
   const btn = e.target.closest(".copy-formula-btn");
-  if (!btn) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const wrap = btn.closest(".katex-display-wrap");
-  const tex = wrap ? wrap.getAttribute("data-tex") : "";
-  if (!tex) return;
+  if (btn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const wrap = btn.closest(".katex-display-wrap");
+    const tex = wrap ? wrap.getAttribute("data-tex") : "";
+    if (!tex) return;
 
-  const onCopied = () => {
-    const old = btn.textContent;
-    btn.textContent = "✓ Copied!";
-    btn.classList.add("copied");
-    setTimeout(() => {
-      btn.textContent = old;
-      btn.classList.remove("copied");
-    }, 1500);
-  };
+    const onCopied = () => {
+      const old = btn.textContent;
+      btn.textContent = "✓ Copied!";
+      btn.classList.add("copied");
+      setTimeout(() => {
+        btn.textContent = old;
+        btn.classList.remove("copied");
+      }, 1500);
+    };
 
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(tex).then(onCopied).catch(() => fallbackCopy(tex, onCopied));
-  } else {
-    fallbackCopy(tex, onCopied);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(tex).then(onCopied).catch(() => fallbackCopy(tex, onCopied));
+    } else {
+      fallbackCopy(tex, onCopied);
+    }
+    return;
+  }
+
+  const termBtn = e.target.closest(".term-lookup");
+  if (termBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    showGlossaryPopover(termBtn.dataset.term, termBtn);
+    return;
+  }
+
+  const popover = document.getElementById("activeGlossaryPopover");
+  if (popover && !popover.contains(e.target)) {
+    hideGlossaryPopover();
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    hideGlossaryPopover();
+  } else if ((e.key === "Enter" || e.key === " ") && document.activeElement && document.activeElement.classList.contains("term-lookup")) {
+    e.preventDefault();
+    showGlossaryPopover(document.activeElement.dataset.term, document.activeElement);
   }
 });
 
@@ -144,6 +652,17 @@ function renderMarkdown(text, basePath) {
   div.innerHTML = html;
   div.querySelectorAll("a[href]").forEach((a) => {
     const href = a.getAttribute("href");
+    if (href.startsWith("term:")) {
+      const termKey = href.slice(5).toLowerCase();
+      a.removeAttribute("href");
+      a.className = "term-lookup";
+      a.dataset.term = termKey;
+      a.setAttribute("role", "button");
+      a.setAttribute("tabindex", "0");
+      const tInfo = GLOSSARY[termKey];
+      a.setAttribute("title", tInfo ? `Look up: ${tInfo.title}` : `Look up term`);
+      return;
+    }
     if (/^https?:/.test(href)) { a.target = "_blank"; a.rel = "noopener"; return; }
     if (href.startsWith("#")) { a.dataset.anchor = href.slice(1); a.removeAttribute("href"); a.style.cursor = "pointer"; a.style.color = "var(--accent)"; return; }
     const t = mdLinkTarget(href, basePath);
@@ -166,6 +685,9 @@ function renderMarkdown(text, basePath) {
   div.querySelectorAll("pre code").forEach((c) => {
     if (window.hljs) { try { hljs.highlightElement(c); } catch (e) { /* ignore */ } }
   });
+  if (math) {
+    autoLinkGlossary(div);
+  }
   return div.innerHTML;
 }
 
@@ -304,6 +826,7 @@ async function init() {
 }
 
 async function route() {
+  hideGlossaryPopover();
   const { section, rest, q } = parseHash();
   setNav(section);
   document.getElementById("nav").classList.remove("open");
