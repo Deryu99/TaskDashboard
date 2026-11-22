@@ -1,21 +1,59 @@
 # TaskDashboard
 
-A local website for your projects and uni courses. Each **module** shows one folder with the views of its type:
+A fast, local, offline website for your university courses and research projects. Each **module** displays a directory tailored to its type:
 
-- **project** (e.g. PITS): docs and meeting notes, labelled pair datasets (side-by-side diff, corrections, LLM labels), LLM labelling runs, pairing batches with their score dashboards, and every file in the folder.
-- **course** (e.g. ML1): a study plan with topic progress, lecture slides, exercise sheets, solutions and past exams in a built-in PDF viewer, and Markdown notes with formulas (`$…$`, `$$…$$`) rendered by KaTeX.
+- **course** (e.g. ML1): A study plan with topic progress, lecture slides, exercise sheets, solutions and past exams in an expandable, resizable PDF viewer, interactive term definitions, step-by-step practice with progressive hints, an offline **Local AI Course Tutor** (via Ollama), voice-to-text dictation, and Markdown notes synced directly with your Obsidian vault.
+- **project** (e.g. PITS): Documentation and meeting notes, labelled pair datasets (side-by-side diff, corrections, LLM labels), LLM labelling runs, pairing batches with score dashboards, and a live file browser.
 
-It lives outside the module folders and only reads them; it never writes there.
+It lives outside the module folders and only reads them; notes and settings are saved safely to designated local locations.
 
 ```bash
 python3 serve.py
 ```
 
-Then open <http://127.0.0.1:8765>. The start page lists all modules; each one has its own address (`/pits/`, `/ml1/`) and the switcher in the header moves between them. Python 3.9+ standard library only, nothing to install. Markdown rendering, code highlighting and formulas load from cdnjs; without internet, docs show as plain text.
+Then open <http://127.0.0.1:8765>. The start page lists all modules; each has its own address (`/pits/`, `/ml1/`) with a fast header switcher. Built with Python 3.9+ standard library only — zero pip dependencies, zero npm packages, and zero build steps.
 
-## Choosing the modules
+> **AI Coding Agents:** Please read [`AGENTS.md`](./AGENTS.md) for architectural details, API endpoints, and operational instructions.
 
-`config.json` lists the modules. It is local and not tracked by git; start from the example:
+---
+
+## Key Features
+
+### 1. Offline AI Course Tutor & Socratic Assistant
+- Powered by a local [Ollama](https://ollama.com/) instance (`http://127.0.0.1:11434`, e.g. `qwen2.5:7b-instruct` or `qwen2.5:3b-instruct`). Completely offline and private — no API keys or cloud dependencies.
+- Integrated into the right-hand side panel alongside Obsidian notes (`#tabAssistant` / `#tabNotes`).
+- **Socratic Guidance:** Guides you through derivations, likelihood ratios, KKT conditions, PCA, and exam traps without prematurely spoiling answers.
+- **Practice Reasoning Reflection:** In the Practice view, explain your thought process using text or **voice dictation**. The AI tutor evaluates your reasoning, confirms correct intuition, or points out conceptual flaws.
+- **Adjustable Font Size:** Dedicated `A-` / `A+` controls to adjust tutor text size dynamically.
+
+### 2. Wide, Resizable PDF Viewer & Collapsible Sidebars
+- **Full Viewport Utilization:** No artificial width caps. The PDF viewer expands across the full screen width.
+- **Collapsible Materials Sidebar:** Click `«` / `»` on the sidebar or `Hide sidebar` in the header to collapse the navigation list down to a slim 48px strip.
+- **Middle Content Width Controls:** Quick presets (`Fit` = 1080px, `Wide` = 1500px, `Full` = 100%) and continuous drag resizers (`--side-w`, `--rail-w`, `--notes-w`, and PDF right-edge resizer) with persistent sizes and double-click reset.
+- **Smooth Dragging:** Custom pointer capture prevents iframes from swallowing mouse events during resize.
+
+### 3. Multi-PC Portability & Live Settings (`#/settings`)
+- Move easily between desktop and laptop without manual config file edits.
+- Interactive Settings UI (`#/settings` or click **⚙ Settings** in the top navigation):
+  - Add, edit, or remove modules.
+  - Test paths live with the **Test** button to check directory existence and item counts.
+  - Automatically detects common subfolders (`materials/`, `notes/`, `exercises/`).
+  - Graceful degradation: The server starts without errors even if external drives (e.g. Google Drive) are disconnected.
+  - Export and import configuration JSON directly in the browser.
+  - Live module reloading: Saving settings reloads in-memory modules immediately without restarting the server.
+
+### 4. Course Study Plan & Practice Mode
+- **Overview:** Displays the sequence of topics from `course.json` with status indicators, focus checklists, and exam countdown.
+- **Practice:** Solves exercises one by one. Hints reveal progressively; the solution only opens after explicit confirmation.
+- **Glossary & Term Lookups:** Subtle dotted highlights on key terms; clicking opens an instant inline definition popover.
+- **Step Formatting:** Multiple-choice options with styled selection chips; multi-part problems formatted with uniform `(a)`, `(b)`, `(c)` indicators.
+- **Voice-to-Text Dictation:** Click the microphone button to dictate notes or explain practice reasoning directly via the browser's native Web Speech API.
+
+---
+
+## Configuration (`config.json`)
+
+`config.json` defines your modules and server port. Start from the template:
 
 ```bash
 cp config.example.json config.json
@@ -25,39 +63,49 @@ cp config.example.json config.json
 {
   "port": 8765,
   "modules": [
-    { "id": "pits", "name": "PITS", "type": "project", "root": "~/Projects/PITS" },
-    { "id": "ml1", "name": "ML1", "type": "course", "root": "~/Projects/ML1",
-      "mounts": { "materials": "G:/My Drive/05_Uni/ML1" },
-      "description": "Machine Learning 1: slides, sheets, exams and notes." }
+    {
+      "id": "pits",
+      "name": "PITS",
+      "type": "project",
+      "root": "~/Projects/PITS"
+    },
+    {
+      "id": "ml1",
+      "name": "ML1",
+      "type": "course",
+      "root": "~/Projects/ML1",
+      "mounts": {
+        "materials": "G:/My Drive/05_Uni/ML1"
+      },
+      "notes_dir": "G:/My Drive/04_Notes/obsidian/Obsidian-vault-1/ML1",
+      "description": "Machine Learning 1: slides, sheets, past exams and notes."
+    }
   ]
 }
 ```
 
-| Key | What |
+| Key | Description |
 |---|---|
-| `id` | Used in the address (`/ml1/`): lowercase letters, digits, `-`, `_` |
-| `name` | Shown in the header and on the start page |
-| `type` | `project` or `course` |
-| `root` | The folder the module shows |
-| `repo` | Project only, optional: the git repo inside the root that holds `README.md`, `docs/`, results and reports; by default the root if it is a repo, else the first child folder that is a git repo with a README |
-| `mounts` | Optional: more folders shown inside the module under a name, e.g. course PDFs in a synced drive next to notes in the root. A mount whose folder is missing (drive not running) is skipped with a warning |
-| `description` | Optional: text for the start page card |
-| `notes_dir` | Optional: folder for notes taken next to files (Materials tab, and PDFs, notebooks, code and CSV files in Files), e.g. a folder in an Obsidian vault. Created on the first save; its parent folder must exist |
+| `id` | Identifier used in the URL path (`/ml1/`) |
+| `name` | Human-friendly display name |
+| `type` | `course` or `project` |
+| `root` | Root folder path for the module |
+| `mounts` | Optional mounted directories (e.g. cloud drives for PDFs) |
+| `notes_dir` | Optional directory for Obsidian Markdown notes |
+| `description` | Text displayed on the hub start page |
 
-To add a subject, add an entry and restart the server. An older config with a single `"root"` still works and becomes one project module. Or show just one folder from the command line, which wins over the config:
-
+You can also override settings via CLI:
 ```bash
-python3 serve.py --root ~/Projects/SomeOtherProject --port 8766
+python3 serve.py --root ~/Projects/SomeProject --port 8766
 python3 serve.py --root ~/Projects/Course2 --type course --id course2
 ```
 
-## Course modules
+---
 
-The views fill themselves from the folder:
+## Course Module Formats
 
-- **Materials:** every PDF in the root and its mounts, sorted by file name into lectures (`lecture03.pdf`), exercise sheets (`sheet03.pdf`), solutions (`sheet03-sol.pdf`), exams (`…exam…`) and other. The overview lines up lecture, sheet and solution by number.
-- **Notes:** every Markdown file. Links to PDFs open in the viewer, `file.pdf#page=5` at that page.
-- **Overview:** the study plan from an optional `course.json` in the module root:
+### 1. `course.json` (Study Plan Specification)
+Placed in the module root to configure topics, materials, and exam date:
 
 ```json
 {
@@ -66,7 +114,9 @@ The views fill themselves from the folder:
   "exam_date": "2027-02-20",
   "topics": [
     {
-      "id": "1", "title": "Bayes Decision Theory", "status": "active",
+      "id": "1",
+      "title": "Bayes Decision Theory",
+      "status": "active",
       "goal": "Classify with priors $P(\\omega)$ and likelihoods.",
       "focus": ["Likelihood ratio → linear boundary"],
       "lecture": "materials/lecture01.pdf",
@@ -75,19 +125,19 @@ The views fill themselves from the folder:
       "exercises": "exercises/01_bayes.md"
     }
   ],
-  "materials": { "materials/exam.pdf": { "title": "Exam WS14/15", "kind": "exam" } }
+  "materials": {
+    "materials/exam.pdf": { "title": "Exam WS14/15", "kind": "exam" }
+  }
 }
 ```
 
-- **Practice:** one exercise at a time from the Markdown file a topic lists under `"exercises"`. Each exercise lists related material (its `Related:` links plus the topic's lesson and slides). Hints open one by one; after the last one, "I'm still stuck" first asks for one more try with that material. The solution only appears after a click on "Show solution" (or "Check my answer"): links and reloads restore the open hints, never the solution, and search and the Files view never show exercise solutions. "Mark as solved" is remembered in this browser (local storage), per module. The study plan's **Continue practising** opens the next unsolved exercise. The topic list folds per topic and can be hidden.
-- **Notes on files:** with `notes_dir` set, every PDF opens with a notes panel. Notes save as you type (Ctrl+S saves at once) into one Markdown file per source file, e.g. `TaskboardNotes/lecture01.md`, with `source`, `module` and `updated` front matter and an "Open in Obsidian" link. If the note was changed in Obsidian meanwhile, the page says so instead of overwriting it.
-
-Exercise file format (the server splits it into cards; `### ` lines inside code blocks are ignored):
+### 2. Exercise Markdown Format
+The server automatically parses exercise Markdown files into interactive practice cards:
 
 ```markdown
 # Topic 1 exercises: Bayes decision theory
 
-Optional intro.
+Optional introduction.
 
 ## 1.1 Short title
 
@@ -97,29 +147,41 @@ Level: exam
 Points: 20
 Related: [Lecture 1, page 19: taking the log](../materials/lecture01.pdf#page=19); [Lesson: the recipe](../notes/01_bayes.md#recipe); [Warm-up 1.1](#1.1)
 
-The task, with $maths$.
+The task question goes here, with $maths$ rendered by KaTeX.
 
 ### Hint 1
+First hint text.
+
 ### Hint 2
+Second hint text.
+
 ### Solution
+Full worked solution (only shown upon clicking "Show solution").
+
 ### Exam trap
+Common pitfalls and misconceptions to avoid.
 ```
 
-`Type` is `sheet`, `exam` or `new`; `Level` is `warm-up`, `exam` or `challenge`; `Source` is a link relative to the file (with `#page=N` to open the PDF at that page) or plain text such as "New exercise". Hints are revealed in order; the solution and any other `###` section (such as "Exam trap") come last.
+- `Type`: `sheet`, `exam`, or `new`.
+- `Level`: `warm-up`, `exam`, or `challenge`.
+- `Hints`: Revealed one by one in progressive order.
 
-`status` is `todo`, `active` or `done`. Paths are relative to the module, with mounts by their name (`materials/…`). `exam_date` (optional) shows a countdown. `materials` (optional) renames a PDF or fixes its kind. Linked files that do not exist are marked "missing".
+---
 
-## Notes
+## Architecture Overview
 
-- The server reads files live: reload the page to see changes.
-- It listens on `127.0.0.1` only, serves nothing outside a module's root and mounts, and never serves `.env` files, `.git` or `.annotation-identity.json`.
-- The only write is `POST /<id>/api/note`, into the module's `notes_dir`. It accepts requests only from this site (Host and Origin must be the local server, plus a custom header and a JSON body, which other websites cannot send without a CORS preflight that is never granted).
-- Project sections fill themselves from what they find and stay empty otherwise: pair datasets are any JSON list up to 80 MB whose records have `left_source` and `right_source`; experiments come from `<repo>/llm_labelling/results/*/*/run.json`; pairing from `<repo>/reports/*/batches|dashboards|policies` and any `derived/**/stats.json`; corrections from `<repo>/labelstudio/corrected/changes.csv`; meetings from `<repo>/docs/meetings/`.
-- A new module type needs an entry in `MODULE_TYPES` (`serve.py`) and in `TYPES` (`static/app.js`) with its menu and views.
-
-| File | What |
+| File | Role |
 |---|---|
-| `serve.py` | HTTP server and JSON API. `/api/modules` lists the modules; per module `/<id>/api/…` (`overview`, `docs`, `tree`, `file`, `search`, `datasets`, `pairs`, `pair`, `runs`, `run_pairs`, `pairing`, `course`, `exercises`) and `/<id>/raw/<path>` |
-| `DESIGN.md` | Design brief, tokens with contrast checks, review rounds; read before changing the look |
-| `config.example.json` | Template for the local `config.json` (modules and port; not tracked) |
-| `static/index.html`, `app.js`, `style.css` | Single-page front end (vanilla JS, one path per module, hash routing inside it, light and dark mode) |
+| [`serve.py`](./serve.py) | Python HTTP server, API endpoints, Ollama streaming proxy, notes persistence, and settings manager |
+| [`AGENTS.md`](./AGENTS.md) | In-depth technical architecture, API schema, and guidelines for AI coding agents |
+| [`DESIGN.md`](./DESIGN.md) | Visual design tokens, WCAG AA contrast verification, typography, and styling notes |
+| [`config.example.json`](./config.example.json) | Template configuration file |
+| [`static/app.js`](./static/app.js) | Frontend SPA client: hash routing, views, Markdown/KaTeX renderer, Ollama client, layout resizers |
+| [`static/style.css`](./static/style.css) | Complete responsive design system, color tokens, CSS grid layouts, and themes |
+| [`static/index.html`](./static/index.html) | Shell HTML page with header controls and theme switcher |
+
+---
+
+## License & Privacy
+
+TaskDashboard runs strictly locally on `127.0.0.1`. It sends no telemetry and keeps all project documents, notes, and AI conversations private on your machine.
