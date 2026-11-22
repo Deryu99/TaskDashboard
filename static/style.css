@@ -236,6 +236,39 @@ code, pre { font-family: var(--mono); font-size: 0.875rem; }
   line-height: 1;
 }
 
+.assistant-toggle {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  padding: 6px 11px;
+  border-radius: var(--r);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  flex: none;
+  touch-action: manipulation;
+  transition: all 120ms ease;
+}
+.assistant-toggle:hover {
+  background: var(--line);
+  border-color: var(--line-strong);
+  color: var(--accent);
+}
+.assistant-toggle.is-open {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.assistant-icon {
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--accent);
+}
+
 .theme-toggle {
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -831,6 +864,335 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
 .notes .status.ok { color: var(--green); }
 .notes-body { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; flex: 1; }
 .has-note::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: middle; }
+
+/* Tab bar in right panel: Notes vs AI Tutor */
+.panel-tab-bar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  align-items: center;
+}
+.panel-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  padding: 4px 10px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+.panel-tab:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.panel-tab.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-tint);
+}
+.panel-tab-badge {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+/* AI Tutor body inside side panel or drawer */
+.assistant-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.assistant-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.assistant-header h2 {
+  font-size: var(--s0);
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.assistant-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--s-1);
+  color: var(--muted);
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  display: inline-block;
+}
+.status-dot.online {
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(46, 125, 50, 0.4);
+}
+.status-dot.offline {
+  background: var(--red);
+}
+.context-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  color: var(--ink);
+}
+.context-banner .ctx-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.context-remove-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--muted);
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+.context-remove-btn:hover {
+  color: var(--red);
+}
+
+.assistant-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px;
+  scroll-behavior: smooth;
+}
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: var(--r-lg);
+  padding: 9px 12px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  animation: fadeIn 0.15s ease-out;
+}
+.chat-msg.user {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-tint);
+  align-self: flex-end;
+  max-width: 90%;
+  color: var(--ink);
+}
+.chat-msg.user .msg-author {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent);
+  letter-spacing: 0.05em;
+}
+.chat-msg.assistant {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  align-self: flex-start;
+  width: 100%;
+  color: var(--ink);
+}
+.chat-msg.assistant .msg-author {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.chat-msg .md p {
+  margin: 4px 0;
+}
+.chat-msg .md p:first-child {
+  margin-top: 0;
+}
+.chat-msg .md p:last-child {
+  margin-bottom: 0;
+}
+.chat-msg .md ul, .chat-msg .md ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.chat-msg .md pre {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 8px 10px;
+  font-size: 0.8125rem;
+  overflow-x: auto;
+}
+.chat-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 14px;
+  background: var(--accent);
+  vertical-align: middle;
+  margin-left: 2px;
+  animation: blink 0.8s infinite;
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.assistant-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 0;
+}
+.prompt-chip {
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 3px 8px;
+  font-size: 0.75rem;
+  color: var(--ink);
+  cursor: pointer;
+  transition: all 120ms ease;
+  white-space: nowrap;
+}
+.prompt-chip:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.assistant-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  flex-shrink: 0;
+}
+.assistant-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+.assistant-textarea {
+  flex: 1;
+  min-height: 44px;
+  max-height: 130px;
+  resize: none;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  padding: 7px 10px;
+  font: 0.875rem/1.4 var(--sans);
+}
+.assistant-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.assistant-send-btn {
+  background: var(--accent);
+  color: var(--surface);
+  border: none;
+  border-radius: var(--r);
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+  font-size: 1rem;
+}
+.assistant-send-btn:hover {
+  opacity: 0.9;
+}
+.assistant-send-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.assistant-hint-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.assistant-ask-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+  border: 1px solid var(--accent-tint) !important;
+  font-weight: 600;
+  cursor: pointer;
+}
+.assistant-ask-btn:hover {
+  background: var(--accent) !important;
+  color: var(--surface) !important;
+}
+
+/* Global drawer for non-notes pages */
+.assistant-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: none;
+}
+.assistant-drawer.is-open {
+  display: block;
+}
+.assistant-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(2px);
+}
+.assistant-drawer-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(480px, 94vw);
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.15);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+  z-index: 2;
+}
 
 /* Resizers for left/right sidebars */
 .resizer {

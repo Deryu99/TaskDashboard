@@ -1040,10 +1040,103 @@ def md_title_text(source: str) -> str:
     return classify_material(Path(source))[2] if source.lower().endswith(".pdf") else Path(source).name
 
 
+# ---------------------------------------------------------------- AI Assistant (Ollama Local)
+def get_ollama_path() -> Path | None:
+    appdata = os.environ.get("LOCALAPPDATA", "")
+    if appdata:
+        p = Path(appdata) / "Programs" / "Ollama" / "ollama.exe"
+        if p.is_file():
+            return p
+    from shutil import which
+    w = which("ollama")
+    return Path(w) if w else None
+
+
+def is_ollama_alive() -> bool:
+    import urllib.request
+    try:
+        req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "TaskDashboard"})
+        with urllib.request.urlopen(req, timeout=1.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def ensure_ollama_running() -> bool:
+    if is_ollama_alive():
+        return True
+    exe = get_ollama_path()
+    if not exe:
+        return False
+    try:
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        subprocess.Popen([str(exe), "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        for _ in range(8):
+            time.sleep(0.5)
+            if is_ollama_alive():
+                return True
+    except Exception:
+        pass
+    return is_ollama_alive()
+
+
+def api_assistant_status(q: dict) -> dict:
+    import urllib.request
+    alive = is_ollama_alive()
+    if not alive and q.get("start") == "1":
+        alive = ensure_ollama_running()
+    models = []
+    if alive:
+        try:
+            req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "TaskDashboard"})
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode())
+                models = [m.get("name") for m in data.get("models", [])]
+        except Exception:
+            alive = False
+    return {
+        "available": alive,
+        "models": models,
+        "active_model": "qwen2.5:7b" if "qwen2.5:7b" in models else (models[0] if models else "qwen2.5:7b")
+    }
+
+
+def build_assistant_messages(messages: list, context: dict | None) -> list:
+    sys_prompt = (
+        "You are an encouraging, expert AI tutor for the university Machine Learning 1 (ML1) course.\n"
+        "The student has little or no formal mathematical background. Follow these critical principles:\n"
+        "1. Intuitive first: Explain the high-level intuition, analogy, and 'why it works' in plain English before giving mathematical formulas.\n"
+        "2. Demystify symbols: Whenever presenting a formula, define what every symbol, matrix, vector, and index represents in simple terms.\n"
+        "3. Explain key terms: Never assume terms like 'convex', 'concave', 'intractable', 'Lagrangian', 'KKT conditions', 'Bayes error', 'covariance', or 'loss function' are obvious—explain them intuitively.\n"
+        "4. LaTeX Math: Format ALL mathematical notation using LaTeX: `$inline$` for inline math, and `$$display$$` on its own line for display equations.\n"
+        "5. For multiple-choice exercises: Clearly contrast why the correct option is right and why each incorrect option is wrong or misleading.\n"
+        "6. Structure: Use bolding, clear headings, and bullet points so the answer is easy to digest."
+    )
+    if context:
+        sys_prompt += "\n\n=== CURRENT EXERCISE CONTEXT ==="
+        if context.get("task_id") or context.get("task_title"):
+            sys_prompt += f"\nExercise: {context.get('task_id', '')} - {context.get('task_title', '')}"
+        if context.get("topic_title"):
+            sys_prompt += f"\nTopic: {context.get('topic_title')}"
+        if context.get("task_text"):
+            sys_prompt += f"\n\nTask Description:\n{context['task_text'].strip()}"
+        if context.get("task_solution"):
+            sys_prompt += f"\n\nReference Solution / Explanation:\n{context['task_solution'].strip()}"
+        if context.get("relevant_notes"):
+            sys_prompt += f"\n\nRelevant Course Notes / Glossary:\n{context['relevant_notes'].strip()}"
+        sys_prompt += "\n================================\n"
+
+    full = [{"role": "system", "content": sys_prompt}]
+    for m in messages:
+        if m.get("role") in ("user", "assistant"):
+            full.append({"role": m["role"], "content": m.get("content", "")})
+    return full
+
+
 API = {"overview": api_overview, "docs": api_docs, "tree": api_tree, "file": api_file, "search": api_search,
        "datasets": api_datasets, "pairs": api_pairs, "pair": api_pair, "runs": api_runs,
        "run_pairs": api_run_pairs, "pairing": api_pairing, "course": api_course, "exercises": api_exercises,
-       "note": api_note, "notes": api_notes}
+       "note": api_note, "notes": api_notes, "assistant_status": api_assistant_status}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1128,27 +1221,90 @@ class Handler(SimpleHTTPRequestHandler):
                 and self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json")
 
     def do_POST(self):  # noqa: N802
-        """POST /<module>/api/note {path, text, base_mtime}: save the note on a file."""
+        """POST /<module>/api/note or /<module>/api/assistant/chat."""
         u = urlparse(self.path)
         try:
             head, _, sub = u.path.lstrip("/").partition("/")
-            if head not in MODULES or sub != "api/note":
-                return self.send_json({"error": "unknown endpoint"}, 404)
+            if head not in MODULES:
+                return self.send_json({"error": "unknown module"}, 404)
             if not self.local_request_ok():
                 return self.send_json({"error": "forbidden"}, 403)
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > NOTE_MAX + 20_000:
-                return self.send_json({"error": "The note is too long."}, 413)
-            data = json.loads(self.rfile.read(length) or b"{}")
             _ctx.module = MODULES[head]
-            status, res = save_note(data if isinstance(data, dict) else {})
-            return self.send_json(res, status)
+
+            if sub == "api/note":
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > NOTE_MAX + 20_000:
+                    return self.send_json({"error": "The note is too long."}, 413)
+                data = json.loads(self.rfile.read(length) or b"{}")
+                status, res = save_note(data if isinstance(data, dict) else {})
+                return self.send_json(res, status)
+            elif sub == "api/assistant/chat":
+                length = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(length) or b"{}")
+                return self.stream_assistant_chat(data)
+            return self.send_json({"error": "unknown endpoint"}, 404)
         except (ValueError, json.JSONDecodeError):
             return self.send_json({"error": "The request body must be JSON."}, 400)
         except Exception as e:  # noqa: BLE001
             import traceback
             traceback.print_exc()
             return self.send_json({"error": str(e)}, 500)
+
+    def stream_assistant_chat(self, data: dict):
+        messages = data.get("messages") or []
+        context = data.get("context") or {}
+        model = data.get("model") or "qwen2.5:7b"
+
+        if not is_ollama_alive():
+            ensure_ollama_running()
+            if not is_ollama_alive():
+                return self.send_json({"error": "Ollama service is not running. Please start Ollama."}, 503)
+
+        full_messages = build_assistant_messages(messages, context)
+        payload = json.dumps({
+            "model": model,
+            "messages": full_messages,
+            "stream": True,
+            "options": {"temperature": 0.4}
+        }).encode("utf-8")
+
+        import urllib.request
+        req = urllib.request.Request("http://127.0.0.1:11434/api/chat", data=payload,
+                                     headers={"Content-Type": "application/json", "User-Agent": "TaskDashboard"})
+        try:
+            resp = urllib.request.urlopen(req, timeout=120)
+        except Exception as e:
+            return self.send_json({"error": f"Failed to connect to local model: {e}"}, 502)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        try:
+            for line in resp:
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line.decode("utf-8"))
+                    delta = chunk.get("message", {}).get("content", "")
+                    done = chunk.get("done", False)
+                    if delta:
+                        chunk_str = json.dumps({"delta": delta})
+                        self.wfile.write(f"data: {chunk_str}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    if done:
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                        break
+                except Exception:
+                    continue
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            resp.close()
 
 
 def find_repo(root: Path) -> Path:

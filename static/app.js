@@ -962,6 +962,7 @@ async function init() {
   initTheme();
   initFontSize();
   initSpacing();
+  initAssistant();
   try { MODULES = (await (await fetch("/api/modules")).json()).modules || []; } catch (e) { MODULES = []; }
   MOD = MODULES.find((m) => m.id === MID) || null;
   if (!MOD && location.hash.length > 2 && MODULES.length) {  // old bookmark like /#/docs/x: open it in the first module
@@ -1713,6 +1714,15 @@ async function viewPractice(rest, q) {
   let selectedOption = loadPref(mcKey, null);
   const correctIdx = (mc && strictMC) ? findCorrectOption(mc.options, after) : -1;
 
+  activeTaskContext = {
+    task_id: ex.num,
+    task_title: ex.title,
+    task_text: ex.task,
+    task_solution: after.length ? after.map((s) => `### ${s.title}\n${s.md}`).join("\n\n") : "",
+    topic_id: topic.id,
+    topic_title: topic.title
+  };
+
   $app.innerHTML = shell(`
     <div class="ex-head"><h1 id="exTitle"><span class="exnum">${esc(ex.num)}</span>${esc(ex.title)}</h1></div>
     <div class="ex-meta">${meta}${solved.has(key) ? '<span class="solved-mark">✓ Solved</span>' : ""}</div>
@@ -1825,7 +1835,7 @@ async function viewPractice(rest, q) {
       else if (after.length) primary = `<button class="btn primary" id="stuckBtn">I'm still stuck</button>`;
       if (after.length) primary += `<button class="btn quiet" id="answerBtn" title="Shows the solution so you can compare it with your answer">Check my answer</button>`;
     }
-    document.getElementById("actions").innerHTML = `${primary}<span class="pager">
+    document.getElementById("actions").innerHTML = `${primary}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task">✦ Ask AI Tutor</button><span class="pager">
       ${prev ? `<a class="btn" href="${go(prev)}" aria-label="Previous exercise, ${esc(prev.num)}">Previous</a>` : ""}
       ${nxt ? `<a class="btn" href="${go(nxt)}" aria-label="Next exercise, ${esc(nxt.num)}">Next</a>` : ""}</span>`;
 
@@ -1834,6 +1844,7 @@ async function viewPractice(rest, q) {
       if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }
     };
     const on = (id, fn) => document.getElementById(id)?.addEventListener("click", fn);
+    on("askAssistantBtn", () => openAssistant("assistant"));
     on("hintBtn", () => {
       shown += 1;
       history.replaceState(null, "", `#/practice/${enc(topic.id)}/${enc(ex.num)}?r=${shown}`);
@@ -1888,7 +1899,45 @@ function wireRail(topic) {
 const notesHiddenKey = () => `taskdashboard:${MOD.id}:notesHidden`;
 const notesHidden = () => loadPref(notesHiddenKey(), false);
 const notesToggle = () => `<button class="btn quiet" id="notesToggle" aria-controls="notesPanel" aria-expanded="${!notesHidden()}">${notesHidden() ? "Show notes" : "Hide notes"}</button>`;
-const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="notesTitle"><div class="resizer resizer-left" data-resize="notes" title="Drag to resize notes panel (double-click to reset)"></div><div class="notes-body" id="notesBody"><div class="loading" style="padding:8px">Loading notes…</div></div></aside>`;
+
+/* ---------- AI Tutor & Side Panel Tabs ---------- */
+const panelTabKey = () => `taskdashboard:${MOD.id}:panelTab`;
+const getActivePanelTab = () => loadPref(panelTabKey(), "notes");
+
+const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="notesTitle">
+  <div class="resizer resizer-left" data-resize="notes" title="Drag to resize panel (double-click to reset)"></div>
+  <div class="panel-tab-bar" role="tablist">
+    <button class="panel-tab ${getActivePanelTab() === "notes" ? "on" : ""}" id="tabNotes" role="tab" type="button">📝 Notes</button>
+    <button class="panel-tab ${getActivePanelTab() === "assistant" ? "on" : ""}" id="tabAssistant" role="tab" type="button">✦ AI Tutor <span class="panel-tab-badge" id="tabAssistantBadge" title="Ollama ready"></span></button>
+  </div>
+  <div class="notes-body" id="notesBody" style="${getActivePanelTab() === "notes" ? "" : "display:none"}"><div class="loading" style="padding:8px">Loading notes…</div></div>
+  <div class="assistant-body" id="assistantBody" style="${getActivePanelTab() === "assistant" ? "" : "display:none"}"></div>
+</aside>`;
+
+function wirePanelTabs() {
+  const btnNotes = document.getElementById("tabNotes");
+  const btnAssist = document.getElementById("tabAssistant");
+  const notesBody = document.getElementById("notesBody");
+  const assistBody = document.getElementById("assistantBody");
+
+  function switchTab(tab) {
+    savePref(panelTabKey(), tab);
+    btnNotes?.classList.toggle("on", tab === "notes");
+    btnAssist?.classList.toggle("on", tab === "assistant");
+    if (notesBody) notesBody.style.display = tab === "notes" ? "" : "none";
+    if (assistBody) {
+      assistBody.style.display = tab === "assistant" ? "" : "none";
+      if (tab === "assistant") renderAssistant(assistBody);
+    }
+  }
+
+  btnNotes?.addEventListener("click", () => switchTab("notes"));
+  btnAssist?.addEventListener("click", () => switchTab("assistant"));
+  if (getActivePanelTab() === "assistant" && assistBody) {
+    renderAssistant(assistBody);
+  }
+}
+
 function wireNotesToggle() {
   const b = document.getElementById("notesToggle");
   b?.addEventListener("click", () => {
@@ -1897,7 +1946,393 @@ function wireNotesToggle() {
     const hidden = !v.classList.contains("notes-hidden");
     v.classList.toggle("notes-hidden", hidden); savePref(notesHiddenKey(), hidden);
     b.textContent = hidden ? "Show notes" : "Hide notes"; b.setAttribute("aria-expanded", String(!hidden));
-    if (!hidden) document.getElementById("noteText")?.focus();
+    if (!hidden) {
+      if (getActivePanelTab() === "assistant") {
+        document.getElementById("assistantInput")?.focus();
+      } else {
+        document.getElementById("noteText")?.focus();
+      }
+    }
+  });
+  wirePanelTabs();
+}
+
+/* ---------- AI Assistant Engine (Local Ollama / Qwen 2.5) ---------- */
+let activeTaskContext = null;
+let assistantMessages = [];
+let isStreaming = false;
+let currentAbortController = null;
+let assistantStatus = { available: false, models: [], active_model: "qwen2.5:7b" };
+
+function loadAssistantHistory() {
+  try {
+    const raw = localStorage.getItem(`taskdashboard:assistant:history:${MOD ? MOD.id : "ml1"}`);
+    if (raw) assistantMessages = JSON.parse(raw);
+  } catch (e) {
+    assistantMessages = [];
+  }
+}
+
+function saveAssistantHistory() {
+  try {
+    localStorage.setItem(`taskdashboard:assistant:history:${MOD ? MOD.id : "ml1"}`, JSON.stringify(assistantMessages.slice(-30)));
+  } catch (e) {}
+}
+
+async function checkAssistantStatus() {
+  try {
+    const res = await api("assistant_status");
+    if (res && res.available) {
+      assistantStatus = res;
+    } else {
+      assistantStatus.available = false;
+    }
+  } catch (e) {
+    assistantStatus.available = false;
+  }
+  updateAssistantStatusUI();
+}
+
+function updateAssistantStatusUI() {
+  const dots = document.querySelectorAll(".status-dot");
+  const labels = document.querySelectorAll(".status-label");
+  const badge = document.getElementById("tabAssistantBadge");
+  dots.forEach(d => {
+    d.className = "status-dot " + (assistantStatus.available ? "online" : "offline");
+  });
+  labels.forEach(l => {
+    l.textContent = assistantStatus.available ? `Local (qwen2.5:7b)` : `Offline`;
+  });
+  if (badge) {
+    badge.style.background = assistantStatus.available ? "var(--green)" : "var(--red)";
+  }
+}
+
+function openAssistant(tab = "assistant") {
+  const panel = document.getElementById("notesPanel");
+  const container = document.getElementById("viewer") || document.querySelector(".practice");
+  if (panel && container) {
+    container.classList.remove("notes-hidden");
+    savePref(notesHiddenKey(), false);
+    const toggleBtn = document.getElementById("notesToggle");
+    if (toggleBtn) {
+      toggleBtn.textContent = "Hide notes";
+      toggleBtn.setAttribute("aria-expanded", "true");
+    }
+    const tabBtn = document.getElementById("tabAssistant");
+    if (tabBtn) tabBtn.click();
+    else {
+      const assistBody = document.getElementById("assistantBody");
+      if (assistBody) renderAssistant(assistBody);
+    }
+    setTimeout(() => document.getElementById("assistantInput")?.focus(), 80);
+  } else {
+    const drawer = document.getElementById("assistantDrawer");
+    const mount = document.getElementById("drawerMount");
+    if (drawer && mount) {
+      drawer.classList.add("is-open");
+      document.getElementById("assistantToggle")?.classList.add("is-open");
+      renderAssistant(mount);
+      setTimeout(() => document.getElementById("assistantInput")?.focus(), 80);
+    }
+  }
+}
+
+function closeAssistantDrawer() {
+  const drawer = document.getElementById("assistantDrawer");
+  if (drawer) {
+    drawer.classList.remove("is-open");
+    document.getElementById("assistantToggle")?.classList.remove("is-open");
+  }
+}
+
+function getAssistantChipsHtml() {
+  if (activeTaskContext) {
+    return `
+      <button type="button" class="prompt-chip" data-prompt="Explain the intuition behind this task in simple, plain English without heavy math.">💡 Intuition in plain English</button>
+      <button type="button" class="prompt-chip" data-prompt="Why is the solution correct, and what is the key trick or idea?">❓ Why is this solution correct?</button>
+      <button type="button" class="prompt-chip" data-prompt="Explain each mathematical formula and symbol in this task step-by-step.">📐 Explain formulas & symbols</button>
+      <button type="button" class="prompt-chip" data-prompt="Give me a gentle hint for this exercise without giving away the full answer.">🧩 Gentle hint (no spoilers)</button>
+    `;
+  }
+  return `
+    <button type="button" class="prompt-chip" data-prompt="What is the Bayes error in simple terms, and why is it called irreducible?">💡 What is Bayes error?</button>
+    <button type="button" class="prompt-chip" data-prompt="Explain convex and concave functions simply with visual intuition.">📐 Convex vs Concave</button>
+    <button type="button" class="prompt-chip" data-prompt="What are Lagrange multipliers and KKT conditions in plain English?">⚖️ Lagrange & KKT intuition</button>
+    <button type="button" class="prompt-chip" data-prompt="What is a loss function in machine learning, and why do we need it?">🎯 What is a loss function?</button>
+  `;
+}
+
+function renderMessagesList(msgList) {
+  if (!msgList) return;
+  if (!assistantMessages.length) {
+    msgList.innerHTML = `
+      <div class="chat-msg assistant">
+        <div class="msg-author">AI Tutor (qwen2.5:7b)</div>
+        <div class="md">
+          <p>👋 Hello! I am your <b>local Machine Learning tutor</b> running directly on your AMD GPU with Qwen 2.5.</p>
+          <p>I'm here to explain concepts with <b>plain-English intuition</b>, break down math formulas step-by-step, and clarify why choices are right or wrong.</p>
+          <p class="muted small">Pick a prompt chip below or ask any question!</p>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  let html = "";
+  for (const m of assistantMessages) {
+    if (m.role === "user") {
+      html += `
+        <div class="chat-msg user">
+          <div class="msg-author">You</div>
+          <div class="md"><p>${esc(m.content)}</p></div>
+        </div>
+      `;
+    } else {
+      html += `
+        <div class="chat-msg assistant">
+          <div class="msg-author">AI Tutor (qwen2.5:7b)</div>
+          <div class="md">${renderMarkdown(m.content, "")}</div>
+        </div>
+      `;
+    }
+  }
+  msgList.innerHTML = html;
+  msgList.scrollTop = msgList.scrollHeight;
+}
+
+function renderAssistant(container) {
+  if (!container) return;
+  loadAssistantHistory();
+
+  const ctxHtml = activeTaskContext ? `
+    <div class="context-banner" id="assistantCtxBanner">
+      <span class="ctx-title" title="${esc(activeTaskContext.task_title)}">📌 Context: <b>Task ${esc(activeTaskContext.task_id)}</b> ${esc(activeTaskContext.task_title)}</span>
+      <button type="button" class="context-remove-btn" id="removeContextBtn" title="Detach task context (ask general questions)">✕</button>
+    </div>` : "";
+
+  container.innerHTML = `
+    <div class="assistant-header">
+      <h2>✦ AI Course Tutor</h2>
+      <div class="assistant-meta">
+        <span class="status-dot ${assistantStatus.available ? "online" : "offline"}"></span>
+        <span class="status-label">${assistantStatus.available ? "Local (qwen2.5:7b)" : "Offline"}</span>
+        <button type="button" class="btn quiet small" id="clearChatBtn" title="Clear conversation history">🗑️</button>
+      </div>
+    </div>
+    ${ctxHtml}
+    <div class="assistant-messages" id="assistantMessages"></div>
+    <div class="assistant-chips" id="assistantChips">
+      ${getAssistantChipsHtml()}
+    </div>
+    <div class="assistant-input-wrap">
+      <div class="assistant-input-row">
+        <textarea class="assistant-textarea" id="assistantInput" placeholder="Ask a question about this task, formulas, intuition..." rows="1" spellcheck="true"></textarea>
+        <button type="button" class="assistant-send-btn" id="assistantSend" title="Send message (Enter)">➤</button>
+      </div>
+      <div class="assistant-hint-row">
+        <span>Runs 100% locally on your RX 6600 XT</span>
+        <span>Shift+Enter newline</span>
+      </div>
+    </div>
+  `;
+
+  const msgList = container.querySelector("#assistantMessages");
+  renderMessagesList(msgList);
+
+  container.querySelector("#removeContextBtn")?.addEventListener("click", () => {
+    activeTaskContext = null;
+    renderAssistant(container);
+  });
+
+  container.querySelector("#clearChatBtn")?.addEventListener("click", () => {
+    assistantMessages = [];
+    saveAssistantHistory();
+    renderAssistant(container);
+  });
+
+  const ta = container.querySelector("#assistantInput");
+  const sendBtn = container.querySelector("#assistantSend");
+
+  ta?.addEventListener("input", () => {
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 120) + "px";
+  });
+
+  ta?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitAssistantQuery();
+    }
+  });
+
+  sendBtn?.addEventListener("click", () => {
+    if (isStreaming) {
+      currentAbortController?.abort();
+    } else {
+      submitAssistantQuery();
+    }
+  });
+
+  container.querySelectorAll(".prompt-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const prompt = chip.dataset.prompt;
+      if (prompt) {
+        if (ta) ta.value = prompt;
+        submitAssistantQuery();
+      }
+    });
+  });
+
+  function submitAssistantQuery() {
+    if (!ta) return;
+    const text = ta.value.trim();
+    if (!text || isStreaming) return;
+    ta.value = "";
+    ta.style.height = "auto";
+    sendAssistantMessage(text, container);
+  }
+
+  checkAssistantStatus();
+}
+
+async function sendAssistantMessage(text, container) {
+  if (isStreaming) return;
+  const msgList = container?.querySelector("#assistantMessages") || document.querySelector("#assistantMessages");
+  const sendBtn = container?.querySelector("#assistantSend") || document.querySelector("#assistantSend");
+
+  assistantMessages.push({ role: "user", content: text });
+  renderMessagesList(msgList);
+
+  const assistantMsg = { role: "assistant", content: "" };
+  assistantMessages.push(assistantMsg);
+
+  const assistantEl = document.createElement("div");
+  assistantEl.className = "chat-msg assistant";
+  assistantEl.innerHTML = `
+    <div class="msg-author">AI Tutor (qwen2.5:7b)</div>
+    <div class="md"><span class="chat-cursor"></span></div>
+  `;
+  msgList.appendChild(assistantEl);
+  msgList.scrollTop = msgList.scrollHeight;
+  const mdContainer = assistantEl.querySelector(".md");
+
+  isStreaming = true;
+  currentAbortController = new AbortController();
+  if (sendBtn) {
+    sendBtn.textContent = "⏹";
+    sendBtn.title = "Stop generating";
+    sendBtn.classList.add("stop");
+  }
+
+  try {
+    const res = await fetch("api/assistant/chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TaskDashboard": "1"
+      },
+      body: JSON.stringify({
+        messages: assistantMessages.slice(0, -1),
+        context: activeTaskContext,
+        model: assistantStatus.active_model || "qwen2.5:7b"
+      }),
+      signal: currentAbortController.signal
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      assistantMsg.content = `⚠️ **Error:** ${err.error || res.statusText || "Could not reach local model"}`;
+      mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "");
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop();
+
+      for (const block of parts) {
+        for (const line of block.split("\n")) {
+          if (line.startsWith("data: ")) {
+            const raw = line.slice(6).trim();
+            if (raw === "[DONE]") break;
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed.delta) {
+                assistantMsg.content += parsed.delta;
+                mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "") + '<span class="chat-cursor"></span>';
+                msgList.scrollTop = msgList.scrollHeight;
+              }
+            } catch (e) {}
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      assistantMsg.content += " *(stopped)*";
+    } else {
+      assistantMsg.content += `\n\n⚠️ **Request failed:** ${err.message}`;
+    }
+  } finally {
+    isStreaming = false;
+    currentAbortController = null;
+    if (sendBtn) {
+      sendBtn.textContent = "➤";
+      sendBtn.title = "Send message (Enter)";
+      sendBtn.classList.remove("stop");
+    }
+    mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "");
+    msgList.scrollTop = msgList.scrollHeight;
+    saveAssistantHistory();
+  }
+}
+
+function initAssistant() {
+  checkAssistantStatus();
+
+  const toggleBtn = document.getElementById("assistantToggle");
+  toggleBtn?.addEventListener("click", () => {
+    const drawer = document.getElementById("assistantDrawer");
+    const panel = document.getElementById("notesPanel");
+    if (panel) {
+      const container = document.getElementById("viewer") || document.querySelector(".practice");
+      const isHidden = container?.classList.contains("notes-hidden");
+      const isNotesTab = getActivePanelTab() === "notes";
+      if (isHidden || isNotesTab) {
+        openAssistant("assistant");
+      } else {
+        container?.classList.add("notes-hidden");
+        savePref(notesHiddenKey(), true);
+        const b = document.getElementById("notesToggle");
+        if (b) { b.textContent = "Show notes"; b.setAttribute("aria-expanded", "false"); }
+      }
+    } else {
+      if (drawer?.classList.contains("is-open")) {
+        closeAssistantDrawer();
+      } else {
+        openAssistant();
+      }
+    }
+  });
+
+  document.getElementById("assistantDrawerBackdrop")?.addEventListener("click", closeAssistantDrawer);
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+      e.preventDefault();
+      document.getElementById("assistantToggle")?.click();
+    }
+    if (e.key === "Escape") {
+      closeAssistantDrawer();
+    }
   });
 }
 
@@ -2037,6 +2472,9 @@ function initLayoutResizers() {
     } else if (resizeType === "notes") {
       const el = document.querySelector(".notes");
       startW = el ? el.getBoundingClientRect().width : 380;
+    } else if (resizeType === "drawer") {
+      const el = document.getElementById("assistantDrawerPanel");
+      startW = el ? el.getBoundingClientRect().width : 480;
     }
     document.body.classList.add("is-resizing");
   });
@@ -2056,6 +2494,10 @@ function initLayoutResizers() {
       const newW = Math.min(800, Math.max(260, Math.round(startW - dx)));
       document.documentElement.style.setProperty("--notes-w", `${newW}px`);
       localStorage.setItem("taskdashboard:notes_width", newW);
+    } else if (resizeType === "drawer") {
+      const newW = Math.min(900, Math.max(300, Math.round(startW - dx)));
+      const el = document.getElementById("assistantDrawerPanel");
+      if (el) el.style.width = `${newW}px`;
     }
   });
 

@@ -51,6 +51,10 @@
     <span class="density-icon" aria-hidden="true">⇕</span>
     <span class="density-label" id="densityLabel">Normal</span>
   </button>
+  <button class="assistant-toggle" id="assistantToggle" type="button" aria-label="Toggle AI Tutor" title="AI Course Tutor (Ctrl+J)">
+    <span class="assistant-icon" aria-hidden="true">✦</span>
+    <span class="assistant-label">AI Tutor</span>
+  </button>
   <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
     <span class="theme-icon" id="themeIcon">☀️</span>
     <span class="theme-label" id="themeLabel">Theme</span>
@@ -58,6 +62,13 @@
   <form class="gsearch" id="gsearch" role="search"><input id="gq" name="q" type="search" placeholder="Search docs…" aria-label="Search" autocomplete="off"></form>
 </header>
 <main id="app" tabindex="-1"><div class="loading">Loading…</div></main>
+<div class="assistant-drawer" id="assistantDrawer" aria-hidden="true">
+  <div class="assistant-drawer-backdrop" id="assistantDrawerBackdrop"></div>
+  <aside class="assistant-drawer-panel" id="assistantDrawerPanel" aria-label="AI Course Tutor">
+    <div class="resizer resizer-left" data-resize="drawer" title="Drag to resize drawer"></div>
+    <div id="drawerMount"></div>
+  </aside>
+</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
