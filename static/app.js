@@ -2218,6 +2218,7 @@ function openAssistant(tab = "assistant") {
     const mount = document.getElementById("drawerMount");
     if (drawer && mount) {
       drawer.classList.add("is-open");
+      drawer.setAttribute("aria-hidden", "false");
       document.getElementById("assistantToggle")?.classList.add("is-open");
       renderAssistant(mount);
       setTimeout(() => document.getElementById("assistantInput")?.focus(), 80);
@@ -2229,6 +2230,7 @@ function closeAssistantDrawer() {
   const drawer = document.getElementById("assistantDrawer");
   if (drawer) {
     drawer.classList.remove("is-open");
+    drawer.setAttribute("aria-hidden", "true");
     document.getElementById("assistantToggle")?.classList.remove("is-open");
   }
 }
@@ -2288,9 +2290,44 @@ function renderMessagesList(msgList) {
   msgList.scrollTop = msgList.scrollHeight;
 }
 
+const TUTOR_FONT_SIZES = [85, 92, 100, 110, 120, 130, 145];
+
+function getSavedTutorFontSize() {
+  const s = parseInt(localStorage.getItem("taskdashboard:tutor_font_size"), 10);
+  return isNaN(s) ? 100 : s;
+}
+
+function applyTutorFontSize(size) {
+  const clamped = Math.min(145, Math.max(85, Math.round(size)));
+  const scale = clamped / 100;
+  if (clamped === 100) {
+    document.documentElement.style.removeProperty("--tutor-font-scale");
+    localStorage.removeItem("taskdashboard:tutor_font_size");
+  } else {
+    document.documentElement.style.setProperty("--tutor-font-scale", String(scale));
+    localStorage.setItem("taskdashboard:tutor_font_size", clamped);
+  }
+  document.querySelectorAll(".assistant-font-val").forEach(el => el.textContent = `${clamped}%`);
+  document.querySelectorAll(".assistant-font-btn[data-dir='dec']").forEach(el => el.disabled = clamped <= TUTOR_FONT_SIZES[0]);
+  document.querySelectorAll(".assistant-font-btn[data-dir='inc']").forEach(el => el.disabled = clamped >= TUTOR_FONT_SIZES[TUTOR_FONT_SIZES.length - 1]);
+}
+
+function stepTutorFontSize(delta) {
+  const cur = getSavedTutorFontSize();
+  let idx = TUTOR_FONT_SIZES.indexOf(cur);
+  if (idx === -1) {
+    idx = TUTOR_FONT_SIZES.reduce((best, s, i) => Math.abs(s - cur) < Math.abs(TUTOR_FONT_SIZES[best] - cur) ? i : best, 2);
+  }
+  const nextIdx = Math.max(0, Math.min(TUTOR_FONT_SIZES.length - 1, idx + delta));
+  applyTutorFontSize(TUTOR_FONT_SIZES[nextIdx]);
+}
+
 function renderAssistant(container) {
   if (!container) return;
   loadAssistantHistory();
+
+  const isDrawer = container.id === "drawerMount" || container.closest("#assistantDrawer");
+  const curSize = getSavedTutorFontSize();
 
   const ctxHtml = activeTaskContext ? `
     <div class="context-banner" id="assistantCtxBanner">
@@ -2300,11 +2337,23 @@ function renderAssistant(container) {
 
   container.innerHTML = `
     <div class="assistant-header">
-      <h2>✦ AI Course Tutor</h2>
+      <div class="assistant-title-row">
+        <h2>✦ AI Course Tutor</h2>
+        <div class="assistant-header-actions">
+          <div class="assistant-font-ctrl" role="group" aria-label="AI Tutor Font Size" title="Adjust AI Tutor font size">
+            <button type="button" class="assistant-font-btn" data-dir="dec" title="Decrease font size (A−)" aria-label="Decrease font size">A−</button>
+            <button type="button" class="assistant-font-val" title="Click to reset font size (100%)" aria-label="Reset font size">${curSize}%</button>
+            <button type="button" class="assistant-font-btn" data-dir="inc" title="Increase font size (A+)" aria-label="Increase font size">A+</button>
+          </div>
+          <button type="button" class="btn quiet small assistant-clear-btn" id="clearChatBtn" title="Clear conversation history">🗑️</button>
+          ${isDrawer ? `<button type="button" class="btn quiet small assistant-close-btn" id="drawerCloseBtn" title="Close AI Tutor (Esc)" aria-label="Close AI Tutor">✕</button>` : ""}
+        </div>
+      </div>
       <div class="assistant-meta">
-        <span class="status-dot ${assistantStatus.available ? "online" : "offline"}"></span>
-        <span class="status-label">${assistantStatus.available ? "Local (qwen2.5:7b)" : "Offline"}</span>
-        <button type="button" class="btn quiet small" id="clearChatBtn" title="Clear conversation history">🗑️</button>
+        <span class="assistant-meta-left">
+          <span class="status-dot ${assistantStatus.available ? "online" : "offline"}"></span>
+          <span class="status-label">${assistantStatus.available ? "Local (qwen2.5:7b)" : "Offline"}</span>
+        </span>
       </div>
     </div>
     ${ctxHtml}
@@ -2323,6 +2372,19 @@ function renderAssistant(container) {
       </div>
     </div>
   `;
+
+  applyTutorFontSize(curSize);
+
+  container.querySelectorAll(".assistant-font-btn[data-dir='dec']").forEach(btn => {
+    btn.addEventListener("click", () => stepTutorFontSize(-1));
+  });
+  container.querySelectorAll(".assistant-font-btn[data-dir='inc']").forEach(btn => {
+    btn.addEventListener("click", () => stepTutorFontSize(1));
+  });
+  container.querySelectorAll(".assistant-font-val").forEach(btn => {
+    btn.addEventListener("click", () => applyTutorFontSize(100));
+  });
+  container.querySelector("#drawerCloseBtn")?.addEventListener("click", () => closeAssistantDrawer());
 
   const msgList = container.querySelector("#assistantMessages");
   renderMessagesList(msgList);
@@ -2483,6 +2545,7 @@ async function sendAssistantMessage(text, container) {
 }
 
 function initAssistant() {
+  applyTutorFontSize(getSavedTutorFontSize());
   checkAssistantStatus();
 
   const toggleBtn = document.getElementById("assistantToggle");

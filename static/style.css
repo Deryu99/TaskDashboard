@@ -35,6 +35,7 @@ html[data-theme="light"] {
   --space-p: 10px;
   --space-math: 0.65em;
   --space-card: 16px 20px;
+  --tutor-font-scale: 1;
   /* older names still used by the project views */
   --bg: var(--paper); --panel: var(--surface); --panel2: var(--surface-2); --text: var(--ink);
   --good: var(--green); --good-soft: var(--green-soft); --bad: var(--red); --bad-soft: var(--red-soft);
@@ -652,7 +653,7 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
 .practice.notes-hidden { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
 .practice.rail-hidden { grid-template-columns: 48px minmax(0, 1fr) var(--notes-w); }
 .practice.rail-hidden.notes-hidden { grid-template-columns: 48px minmax(0, 1fr); }
-.practice .notes { position: sticky; top: calc(var(--header) + 14px); margin: 14px 14px 14px 0; height: calc(100vh - var(--header) - 28px); }
+.practice .notes { position: sticky; top: calc(var(--header) + 14px); margin: 14px 14px 14px 0; height: calc(100vh - var(--header) - 28px); max-height: calc(100vh - var(--header) - 28px); overflow: hidden; }
 .practice.notes-hidden .notes { display: none; }
 .rail { border-right: 1px solid var(--line); background: var(--surface); position: sticky; top: var(--header);
   height: calc(100vh - var(--header)); display: flex; flex-direction: column; }
@@ -869,7 +870,7 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
 .viewer { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); gap: 14px; align-items: start; position: relative; }
 .viewer.notes-hidden { grid-template-columns: minmax(0, 1fr); }
 .viewer.notes-hidden .notes { display: none; }
-.notes { position: sticky; top: calc(var(--header) + 14px); display: flex; flex-direction: column; gap: 8px; height: calc(100vh - 124px); min-height: 420px;
+.notes { position: sticky; top: calc(var(--header) + 14px); display: flex; flex-direction: column; gap: 8px; height: calc(100vh - var(--header) - 24px); max-height: calc(100vh - var(--header) - 24px); min-height: 420px; overflow: hidden;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px; }
 .notes h2 { margin: 0; font-size: var(--s0); }
 .notes .where { color: var(--muted); font-size: var(--s-1); overflow-wrap: anywhere; margin: 0; }
@@ -880,7 +881,7 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
 .notes .status { font-size: var(--s-1); color: var(--muted); min-height: 1.2em; margin: 0; }
 .notes .status.err { color: var(--red); }
 .notes .status.ok { color: var(--green); }
-.notes-body { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; flex: 1; }
+.notes-body { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; flex: 1 1 0; overflow: hidden; }
 .has-note::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: middle; }
 
 /* Voice-to-text dictation button */
@@ -1082,38 +1083,129 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   gap: 8px;
   height: 100%;
   min-height: 0;
-  flex: 1;
+  flex: 1 1 0;
   overflow: hidden;
 }
 .assistant-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 4px;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
-.assistant-header h2 {
+.assistant-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.assistant-title-row h2 {
   font-size: var(--s0);
   margin: 0;
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+}
+.assistant-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 .assistant-meta {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
   font-size: var(--s-1);
   color: var(--muted);
 }
+.assistant-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Font size control in AI Tutor */
+.assistant-font-ctrl {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+  height: 26px;
+  flex: none;
+}
+.assistant-font-btn {
+  background: transparent;
+  border: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0 7px;
+  height: 100%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+  transition: background 120ms ease, color 120ms ease;
+}
+.assistant-font-btn:hover {
+  background: var(--line);
+  color: var(--accent);
+}
+.assistant-font-btn:active {
+  background: var(--line-strong);
+}
+.assistant-font-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.assistant-font-val {
+  background: transparent;
+  border: none;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0 6px;
+  height: 100%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  transition: color 120ms ease;
+}
+.assistant-font-val:hover {
+  color: var(--ink);
+}
+
+.assistant-clear-btn,
+.assistant-close-btn {
+  padding: 0 7px;
+  height: 26px;
+  font-size: 0.8125rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r);
+  line-height: 1;
+}
+
 .status-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--muted);
   display: inline-block;
+  flex-shrink: 0;
 }
 .status-dot.online {
   background: var(--green);
@@ -1133,6 +1225,7 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   padding: 4px 8px;
   font-size: 0.75rem;
   color: var(--ink);
+  flex-shrink: 0;
 }
 .context-banner .ctx-title {
   font-weight: 600;
@@ -1154,22 +1247,41 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
 }
 
 .assistant-messages {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 60px;
+  max-height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px 2px;
+  padding: 4px 4px 8px 2px;
   scroll-behavior: smooth;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
+.assistant-messages::-webkit-scrollbar {
+  width: 6px;
+}
+.assistant-messages::-webkit-scrollbar-track {
+  background: transparent;
+}
+.assistant-messages::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 3px;
+}
+.assistant-messages::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
 .chat-msg {
   display: flex;
   flex-direction: column;
   gap: 4px;
   border-radius: var(--r-lg);
   padding: 9px 12px;
-  font-size: 0.875rem;
+  font-size: calc(0.875rem * var(--tutor-font-scale, 1));
   line-height: 1.5;
   animation: fadeIn 0.15s ease-out;
 }
@@ -1203,6 +1315,9 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   justify-content: space-between;
   align-items: center;
 }
+.chat-msg .md {
+  font-size: inherit;
+}
 .chat-msg .md p {
   margin: 4px 0;
 }
@@ -1221,8 +1336,11 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   border: 1px solid var(--line);
   border-radius: var(--r);
   padding: 8px 10px;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--tutor-font-scale, 1));
   overflow-x: auto;
+}
+.chat-msg .katex {
+  font-size: 1.05em;
 }
 .chat-cursor {
   display: inline-block;
@@ -1243,13 +1361,14 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   flex-wrap: wrap;
   gap: 5px;
   padding: 2px 0;
+  flex-shrink: 0;
 }
 .prompt-chip {
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   padding: 3px 8px;
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--tutor-font-scale, 1));
   color: var(--ink);
   cursor: pointer;
   transition: all 120ms ease;
@@ -1284,7 +1403,7 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   border: 1px solid var(--line-strong);
   border-radius: var(--r);
   padding: 7px 10px;
-  font: 0.875rem/1.4 var(--sans);
+  font: calc(0.875rem * var(--tutor-font-scale, 1))/1.4 var(--sans);
 }
 .assistant-textarea:focus {
   outline: none;
@@ -1355,6 +1474,8 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   top: 0;
   right: 0;
   bottom: 0;
+  height: 100vh;
+  max-height: 100vh;
   width: min(480px, 94vw);
   background: var(--surface);
   border-left: 1px solid var(--line);
@@ -1363,6 +1484,18 @@ iframe.dash { width: 100%; height: 78vh; border: 1px solid var(--line); border-r
   flex-direction: column;
   padding: 14px 16px;
   z-index: 2;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+#drawerMount {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
 }
 
 /* Resizers for left/right sidebars */
