@@ -721,6 +721,12 @@ function wireAnchors(root) {
   }));
 }
 
+function headingTocHtml(h) {
+  const clone = h.cloneNode(true);
+  clone.querySelectorAll(".copy-formula-btn, .anchor-link").forEach((el) => el.remove());
+  return clone.innerHTML;
+}
+
 function highlightCode(code, ext) {
   const lang = { ".py": "python", ".json": "json", ".jsonl": "json", ".xml": "xml", ".html": "xml", ".sh": "bash", ".yml": "yaml", ".yaml": "yaml", ".toml": "ini", ".md": "markdown", ".sol": "solidity", ".ipynb": "json" }[ext];
   if (window.hljs && lang && hljs.getLanguage(lang) && code.length < 400000) {
@@ -1116,7 +1122,9 @@ async function viewDocs(path, q) {
   const md = document.getElementById("md");
   wireAnchors(md);
   const hs = [...md.querySelectorAll("h2,h3")];
-  document.getElementById("toc").innerHTML = hs.length > 2 ? `<div class="muted small" style="font-weight:600;margin-bottom:4px">On this page</div>` + hs.map((h) => `<a class="${h.tagName.toLowerCase()}" data-anchor="${h.id}" style="cursor:pointer">${esc(h.textContent)}</a>`).join("") : "";
+  const hasToc = hs.length > 2;
+  document.querySelector(".split")?.classList.toggle("with-toc", hasToc);
+  document.getElementById("toc").innerHTML = hasToc ? `<div class="muted small" style="font-weight:600;margin-bottom:4px">On this page</div>` + hs.map((h) => `<a class="${h.tagName.toLowerCase()}" data-anchor="${h.id}" style="cursor:pointer">${headingTocHtml(h)}</a>`).join("") : "";
   wireAnchors(document.getElementById("toc"));
   if (q.a) { const el = document.getElementById(q.a); if (el) el.scrollIntoView(); } else window.scrollTo(0, 0);
   if (q.hl) highlightText(md, q.hl);
@@ -1713,6 +1721,8 @@ async function viewPractice(rest, q) {
   const mcKey = `taskdashboard:mc:${MOD.id}:${topic.id}:${ex.num}`;
   let selectedOption = loadPref(mcKey, null);
   const correctIdx = (mc && strictMC) ? findCorrectOption(mc.options, after) : -1;
+  const reasoningDraftKey = `taskdashboard:reasoning:${MOD.id}:${topic.id}:${ex.num}`;
+  let draftReasoning = loadPref(reasoningDraftKey, "");
 
   activeTaskContext = {
     task_id: ex.num,
@@ -1742,6 +1752,29 @@ async function viewPractice(rest, q) {
 
     const taskArea = document.getElementById("taskArea");
     if (taskArea) {
+      const reasoningHtml = `
+        <div class="reasoning-box" id="reasoningBox">
+          <div class="reasoning-box-head">
+            <div class="reasoning-title-group">
+              <span class="reasoning-title">💬 Explain Your Thought Process:</span>
+              <span class="reasoning-hint">Why did you make this choice or take this step? Type or speak your reasoning—the local AI tutor will evaluate where your intuition is right and point out any traps.</span>
+            </div>
+            <button type="button" class="btn quiet small voice-btn" id="reasoningVoiceBtn" title="Speak your reasoning aloud (Voice to text)">
+              <span class="voice-icon">🎙️</span> <span class="voice-label">Dictate</span>
+            </button>
+          </div>
+          <textarea class="reasoning-textarea" id="reasoningInput" placeholder="${mc && selectedOption !== null ? `Why did you select option (${String.fromCharCode(65 + selectedOption)})? Explain your intuition in your own words...` : "Explain your reasoning or thought process for this problem... (Click 🎙️ Dictate to speak)"}" rows="2" spellcheck="true">${esc(draftReasoning)}</textarea>
+          <div class="reasoning-box-foot">
+            <div class="reasoning-sel-badge" id="reasoningSelBadge">
+              ${mc ? (selectedOption !== null ? `Selected: <b>Option (${String.fromCharCode(65 + selectedOption)})</b>` : "<span>Tip: Select an option above</span>") : `<span>Task: <b>${esc(ex.num)}</b></span>`}
+            </div>
+            <button type="button" class="btn primary reasoning-submit-btn" id="critiqueBtn" title="Analyze your reasoning with the local AI tutor">
+              ✦ Critique My Thought Process
+            </button>
+          </div>
+        </div>
+      `;
+
       if (mc) {
         taskArea.innerHTML = `
           <div class="task-card">
@@ -1786,6 +1819,7 @@ async function viewPractice(rest, q) {
                 </div>
               ` : ""}
             </div>
+            ${reasoningHtml}
           </div>
         `;
         taskArea.querySelectorAll(".mc-option").forEach((el) => {
@@ -1808,8 +1842,67 @@ async function viewPractice(rest, q) {
           draw();
         });
       } else {
-        taskArea.innerHTML = `<div class="task-card"><div class="task md">${renderMarkdown(ex.task, base)}</div></div>`;
+        taskArea.innerHTML = `<div class="task-card"><div class="task md">${renderMarkdown(ex.task, base)}</div>${reasoningHtml}</div>`;
       }
+
+      const rInput = document.getElementById("reasoningInput");
+      const rVoiceBtn = document.getElementById("reasoningVoiceBtn");
+      const critiqueBtn = document.getElementById("critiqueBtn");
+
+      if (rInput) {
+        rInput.addEventListener("input", () => {
+          draftReasoning = rInput.value;
+          savePref(reasoningDraftKey, draftReasoning);
+        });
+      }
+
+      if (rVoiceBtn && rInput) {
+        wireVoiceToText(rVoiceBtn, rInput, () => {
+          draftReasoning = rInput.value;
+          savePref(reasoningDraftKey, draftReasoning);
+        });
+      }
+
+      critiqueBtn?.addEventListener("click", () => {
+        const explanation = (rInput ? rInput.value : "").trim();
+        if (!explanation) {
+          rInput?.focus();
+          rInput?.classList.add("highlight-prompt");
+          setTimeout(() => rInput?.classList.remove("highlight-prompt"), 1200);
+          return;
+        }
+
+        let optText = "";
+        if (mc && selectedOption !== null && mc.options[selectedOption]) {
+          optText = `Option (${String.fromCharCode(65 + selectedOption)}): "${cleanOptionText(mc.options[selectedOption])}"`;
+        }
+
+        activeTaskContext = {
+          task_id: ex.num,
+          task_title: ex.title,
+          task_text: ex.task,
+          task_solution: after.length ? after.map((s) => `### ${s.title}\n${s.md}`).join("\n\n") : "",
+          topic_id: topic.id,
+          topic_title: topic.title,
+          selected_option: optText,
+          user_reasoning: explanation
+        };
+
+        openAssistant("assistant");
+
+        const query = `Please critique my thought process on this exercise:
+
+${optText ? `**My Decision / Choice:** ${optText}\n\n` : ""}**My Reasoning / Thought Process:**
+> "${explanation}"
+
+Please evaluate my reasoning:
+1. **Accuracy of Decision:** Is my answer or direction right, partially right, or wrong?
+2. **What was Spot-On:** What parts of my intuition and logic are accurate?
+3. **Misconceptions or Traps:** Are there any flawed assumptions, logical leaps, or subtle traps in my reasoning?
+4. **Expert Intuition:** How should an expert think about this problem intuitively?`;
+
+        sendAssistantMessage(query);
+      });
     }
 
     let html = hints.slice(0, shown).map((s, i) => block(s, i >= freshFrom)).join("");
@@ -1899,6 +1992,100 @@ function wireRail(topic) {
 const notesHiddenKey = () => `taskdashboard:${MOD.id}:notesHidden`;
 const notesHidden = () => loadPref(notesHiddenKey(), false);
 const notesToggle = () => `<button class="btn quiet" id="notesToggle" aria-controls="notesPanel" aria-expanded="${!notesHidden()}">${notesHidden() ? "Show notes" : "Hide notes"}</button>`;
+
+/* ---------- Voice-to-Text Dictation (Web Speech API) ---------- */
+function wireVoiceToText(btn, textarea, onUpdate) {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    if (btn) {
+      btn.title = "Voice recognition requires Chrome, Edge, or a Chromium browser";
+      btn.onclick = () => alert("Voice dictation is supported in Google Chrome, Microsoft Edge, and Chromium-based browsers.");
+    }
+    return null;
+  }
+
+  let recognition = null;
+  let isListening = false;
+
+  function stop() {
+    if (recognition) {
+      try { recognition.stop(); } catch (_) {}
+    }
+    isListening = false;
+    btn?.classList.remove("is-listening");
+    const lbl = btn?.querySelector(".voice-label");
+    if (lbl) lbl.textContent = "Dictate";
+    const icn = btn?.querySelector(".voice-icon");
+    if (icn) icn.textContent = "🎙️";
+  }
+
+  function start() {
+    try {
+      recognition = new SpeechRec();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = navigator.language || "en-US";
+
+      let finalTranscript = "";
+
+      recognition.onstart = () => {
+        isListening = true;
+        btn?.classList.add("is-listening");
+        const lbl = btn?.querySelector(".voice-label");
+        if (lbl) lbl.textContent = "Listening…";
+        const icn = btn?.querySelector(".voice-icon");
+        if (icn) icn.textContent = "🔴";
+      };
+
+      recognition.onresult = (e) => {
+        let interim = "";
+        for (let i = e.resultIndex; i < e.results.length; ++i) {
+          if (e.results[i].isFinal) {
+            finalTranscript += e.results[i][0].transcript + " ";
+          } else {
+            interim += e.results[i][0].transcript;
+          }
+        }
+        if (finalTranscript || interim) {
+          const textToInsert = (finalTranscript + (interim ? " " + interim : "")).trim();
+          if (textToInsert && textarea) {
+            const startPos = textarea.selectionStart ?? textarea.value.length;
+            const endPos = textarea.selectionEnd ?? textarea.value.length;
+            const val = textarea.value;
+            const prefix = (startPos > 0 && val[startPos - 1] !== " " && val[startPos - 1] !== "\n") ? " " : "";
+            textarea.value = val.slice(0, startPos) + prefix + textToInsert + val.slice(endPos);
+            textarea.selectionStart = textarea.selectionEnd = startPos + prefix.length + textToInsert.length;
+            textarea.dispatchEvent(new Event("input", { bubbles: true }));
+            finalTranscript = "";
+            if (onUpdate) onUpdate();
+          }
+        }
+      };
+
+      recognition.onerror = (err) => {
+        console.warn("Speech recognition error:", err);
+        stop();
+      };
+
+      recognition.onend = () => {
+        stop();
+      };
+
+      recognition.start();
+    } catch (e) {
+      console.warn("Failed to start speech recognition:", e);
+      stop();
+    }
+  }
+
+  btn?.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (isListening) stop();
+    else start();
+  });
+
+  return { stop, start };
+}
 
 /* ---------- AI Tutor & Side Panel Tabs ---------- */
 const panelTabKey = () => `taskdashboard:${MOD.id}:panelTab`;
@@ -2346,13 +2533,128 @@ async function notesPanel(path, title) {
   let mtime = note.mtime, saved = note.text, timer = null, saving = false, preview = false;
   const fileName = note.file.split(/[\\/]/).pop();
   target.innerHTML = `<div class="row" style="gap:8px"><h2 id="notesTitle">Notes on ${esc(title)}</h2><span class="sp"></span>
+      <button class="btn quiet voice-btn" id="noteVoiceBtn" title="Voice to text (Click to dictate)"><span class="voice-icon">🎙️</span> <span class="voice-label">Dictate</span></button>
       <button class="btn quiet" id="notePreview" aria-pressed="false">Preview</button></div>
     <p class="where">Saved in Obsidian (${note.vault ? `vault “${esc(note.vault)}”` : ""}) as <b>${esc(fileName)}</b>.${note.obsidian ? ` <a href="${esc(note.obsidian)}">Open in Obsidian</a>` : ""}</p>
-    <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write what you want to remember: key ideas, page numbers, questions for the tutorial…" spellcheck="true">${esc(note.text)}</textarea>
+    <div class="notes-toolbar" role="toolbar" aria-label="Notes formatting toolbar">
+      <button type="button" class="notes-tool-btn" data-tool="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+      <button type="button" class="notes-tool-btn" data-tool="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+      <button type="button" class="notes-tool-btn" data-tool="math" title="Math formula ($...$)">$$</button>
+      <button type="button" class="notes-tool-btn" data-tool="list" title="Bullet item">• List</button>
+      <button type="button" class="notes-tool-btn" data-tool="task" title="Insert current task heading">📌 Task</button>
+      <button type="button" class="notes-tool-btn" data-tool="time" title="Insert timestamp">⏱ Time</button>
+      <span class="sp"></span>
+      <button type="button" class="notes-tool-btn ai-tool" id="organizeNotesBtn" title="Use local AI to clean up / organize your notes">✦ Clean with AI</button>
+    </div>
+    <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write or speak what you want to remember: key intuition, formulas, questions for the tutorial…" spellcheck="true">${esc(note.text)}</textarea>
     <div class="preview md" id="notePrev" hidden></div>
-    <p class="status" id="noteStatus" role="status" aria-live="polite">${note.exists ? `Saved ${ago(note.mtime)}` : "Nothing saved yet. Notes save as you type."}</p>`;
-  const ta = document.getElementById("noteText"), st = document.getElementById("noteStatus");
+    <div class="notes-footer-row">
+      <p class="status" id="noteStatus" role="status" aria-live="polite">${note.exists ? `Saved ${ago(note.mtime)}` : "Nothing saved yet. Notes save as you type."}</p>
+      <span class="notes-word-count" id="notesWordCount">0 words</span>
+    </div>`;
+  const ta = document.getElementById("noteText"), st = document.getElementById("noteStatus"), wc = document.getElementById("notesWordCount");
   const setStatus = (text, cls = "") => { st.textContent = text; st.className = "status " + cls; };
+
+  function updateWordCount() {
+    if (!wc || !ta) return;
+    const txt = ta.value.trim();
+    const words = txt ? (txt.match(/\S+/g) || []).length : 0;
+    wc.textContent = `${words} word${words === 1 ? "" : "s"} · ${ta.value.length} chars`;
+  }
+  updateWordCount();
+
+  // Wire Voice-to-Text
+  wireVoiceToText(document.getElementById("noteVoiceBtn"), ta, updateWordCount);
+
+  // Wire Formatting Toolbar
+  target.querySelectorAll(".notes-tool-btn[data-tool]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tool = btn.dataset.tool;
+      const sStart = ta.selectionStart, sEnd = ta.selectionEnd, val = ta.value;
+      const sel = val.slice(sStart, sEnd);
+      let ins = "", newPos = sEnd;
+      if (tool === "bold") {
+        ins = `**${sel || "bold text"}**`;
+        newPos = sStart + (sel ? ins.length : 2);
+      } else if (tool === "italic") {
+        ins = `*${sel || "italic text"}*`;
+        newPos = sStart + (sel ? ins.length : 1);
+      } else if (tool === "math") {
+        ins = sel ? `$${sel}$` : `$$ \\lambda_1 \\le \\mathrm{Tr}(S) $$`;
+        newPos = sStart + ins.length;
+      } else if (tool === "list") {
+        ins = (sStart > 0 && val[sStart - 1] !== "\n" ? "\n" : "") + `- ${sel || "point"}\n`;
+        newPos = sStart + ins.length;
+      } else if (tool === "task") {
+        if (activeTaskContext) {
+          ins = `\n\n### Exercise ${activeTaskContext.task_id}: ${activeTaskContext.task_title}\n`;
+        } else {
+          ins = `\n\n### Note: ${title}\n`;
+        }
+        newPos = sStart + ins.length;
+      } else if (tool === "time") {
+        ins = `[${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}] `;
+        newPos = sStart + ins.length;
+      }
+      if (ins) {
+        ta.value = val.slice(0, sStart) + ins + val.slice(sEnd);
+        ta.selectionStart = ta.selectionEnd = newPos;
+        ta.focus();
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        updateWordCount();
+      }
+    });
+  });
+
+  // Wire AI Clean / Organize Note
+  document.getElementById("organizeNotesBtn")?.addEventListener("click", async () => {
+    const raw = ta.value.trim();
+    if (!raw) return;
+    setStatus("Cleaning note with local AI…");
+    try {
+      const res = await fetch("api/assistant/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-TaskDashboard": "1" },
+        body: JSON.stringify({
+          messages: [{
+            role: "user",
+            content: `Please clean up, organize, and structure the following student study notes for ${title}. Format with clean bullet points, bold key terms, and format math with LaTeX $...$. Keep all original facts and details intact. Notes:\n\n${raw}`
+          }],
+          context: activeTaskContext,
+          model: assistantStatus.active_model || "qwen2.5:7b"
+        })
+      });
+      if (!res.ok) throw new Error("Could not reach model");
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "", cleaned = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop();
+        for (const p of parts) {
+          for (const l of p.split("\n")) {
+            if (l.startsWith("data: ")) {
+              const d = l.slice(6).trim();
+              if (d === "[DONE]") break;
+              try { const j = JSON.parse(d); if (j.delta) cleaned += j.delta; } catch (_) {}
+            }
+          }
+        }
+      }
+      if (cleaned.trim()) {
+        ta.value = cleaned.trim();
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        setStatus("Cleaned with AI!");
+        updateWordCount();
+      }
+    } catch (e) {
+      setStatus("Failed to clean with AI: " + e.message, "err");
+    }
+  });
+
   async function save() {
     clearTimeout(timer);
     if (saving || ta.value === saved) return;
@@ -2376,7 +2678,7 @@ async function notesPanel(path, title) {
     if (ta.value !== saved && st.className.indexOf("err") < 0) schedule();
   }
   const schedule = () => { clearTimeout(timer); timer = setTimeout(save, 900); };
-  ta.addEventListener("input", () => { setStatus("Unsaved changes…"); schedule(); });
+  ta.addEventListener("input", () => { setStatus("Unsaved changes…"); schedule(); updateWordCount(); });
   ta.addEventListener("blur", save);
   ta.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); } });
   document.getElementById("notePreview").addEventListener("click", (e) => {

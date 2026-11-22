@@ -1110,7 +1110,8 @@ def build_assistant_messages(messages: list, context: dict | None) -> list:
         "3. Explain key terms: Never assume terms like 'convex', 'concave', 'intractable', 'Lagrangian', 'KKT conditions', 'Bayes error', 'covariance', or 'loss function' are obvious—explain them intuitively.\n"
         "4. LaTeX Math: Format ALL mathematical notation using LaTeX: `$inline$` for inline math, and `$$display$$` on its own line for display equations.\n"
         "5. For multiple-choice exercises: Clearly contrast why the correct option is right and why each incorrect option is wrong or misleading.\n"
-        "6. Structure: Use bolding, clear headings, and bullet points so the answer is easy to digest."
+        "6. Thought process critique: When the student explains their reasoning or thought process, evaluate it constructively: pinpoint what they got right, gently identify any flawed assumptions or misconceptions, and show how an expert reasons through it.\n"
+        "7. Structure: Use bolding, clear headings, and bullet points so the answer is easy to digest."
     )
     if context:
         sys_prompt += "\n\n=== CURRENT EXERCISE CONTEXT ==="
@@ -1118,6 +1119,10 @@ def build_assistant_messages(messages: list, context: dict | None) -> list:
             sys_prompt += f"\nExercise: {context.get('task_id', '')} - {context.get('task_title', '')}"
         if context.get("topic_title"):
             sys_prompt += f"\nTopic: {context.get('topic_title')}"
+        if context.get("selected_option"):
+            sys_prompt += f"\nStudent's Selected Option: {context['selected_option']}"
+        if context.get("user_reasoning"):
+            sys_prompt += f"\nStudent's Stated Reasoning / Explanation:\n{context['user_reasoning']}\n"
         if context.get("task_text"):
             sys_prompt += f"\n\nTask Description:\n{context['task_text'].strip()}"
         if context.get("task_solution"):
