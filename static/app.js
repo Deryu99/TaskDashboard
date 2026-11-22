@@ -855,9 +855,73 @@ function initTheme() {
   }
 }
 
+const FONT_SIZES = [85, 92, 100, 110, 120, 135, 150];
+
+function initFontSize() {
+  const decBtn = document.getElementById("fontDec");
+  const incBtn = document.getElementById("fontInc");
+  const resetBtn = document.getElementById("fontReset");
+
+  function getSavedSize() {
+    const s = parseInt(localStorage.getItem("taskdashboard:font_size"), 10);
+    return isNaN(s) ? 100 : s;
+  }
+
+  function applySize(size) {
+    const clamped = Math.min(150, Math.max(85, Math.round(size)));
+    if (clamped === 100) {
+      document.documentElement.style.removeProperty("font-size");
+      localStorage.removeItem("taskdashboard:font_size");
+    } else {
+      document.documentElement.style.fontSize = `${clamped}%`;
+      localStorage.setItem("taskdashboard:font_size", clamped);
+    }
+    if (resetBtn) resetBtn.textContent = `${clamped}%`;
+    if (decBtn) decBtn.disabled = clamped <= FONT_SIZES[0];
+    if (incBtn) incBtn.disabled = clamped >= FONT_SIZES[FONT_SIZES.length - 1];
+  }
+
+  applySize(getSavedSize());
+
+  decBtn?.addEventListener("click", () => {
+    const cur = getSavedSize();
+    let prev = FONT_SIZES[0];
+    for (let i = FONT_SIZES.length - 1; i >= 0; i--) {
+      if (FONT_SIZES[i] < cur) {
+        prev = FONT_SIZES[i];
+        break;
+      }
+    }
+    applySize(prev);
+  });
+
+  incBtn?.addEventListener("click", () => {
+    const cur = getSavedSize();
+    let next = FONT_SIZES[FONT_SIZES.length - 1];
+    for (let i = 0; i < FONT_SIZES.length; i++) {
+      if (FONT_SIZES[i] > cur) {
+        next = FONT_SIZES[i];
+        break;
+      }
+    }
+    applySize(next);
+  });
+
+  resetBtn?.addEventListener("click", () => {
+    applySize(100);
+  });
+}
+
+document.addEventListener("click", (e) => {
+  const sp = e.target.closest(".task-subpart");
+  if (!sp || e.target.closest("a, button, input, .term-lookup, .mc-option")) return;
+  sp.classList.toggle("is-active-subpart");
+});
+
 let REPO_PREFIX = "";
 async function init() {
   initTheme();
+  initFontSize();
   try { MODULES = (await (await fetch("/api/modules")).json()).modules || []; } catch (e) { MODULES = []; }
   MOD = MODULES.find((m) => m.id === MID) || null;
   if (!MOD && location.hash.length > 2 && MODULES.length) {  // old bookmark like /#/docs/x: open it in the first module
@@ -1413,7 +1477,7 @@ function relatedFor(ex, topic) {
 }
 const relatedList = (items) => `<ul>${items.map((r) => `<li><a href="${relatedHref(r)}">${esc(r.label)}</a><span class="kind">${relatedKind(r)}</span>${r.exists === false ? missing(r) : ""}</li>`).join("")}</ul>`;
 
-function isMultipleChoiceTask(taskText, ex) {
+function isStrictMultipleChoice(taskText, ex) {
   if (!ex) return false;
   const title = (ex.title || "").toLowerCase();
   const text = (taskText || "").toLowerCase();
@@ -1423,13 +1487,20 @@ function isMultipleChoiceTask(taskText, ex) {
   return false;
 }
 
+function isMultipleChoiceTask(taskText, ex) {
+  if (!ex) return false;
+  const num = String(ex.num || "").trim();
+  if (num === "1.1" || num === "1.2") return true;
+  return isStrictMultipleChoice(taskText, ex);
+}
+
 function cleanOptionText(text) {
   if (!text) return "";
   let s = text.trim();
   let prev = "";
   while (prev !== s) {
     prev = s;
-    s = s.replace(/^\s*(?:<strong>|<b>)?(?:\([a-zA-Z0-9]\)|[a-zA-Z0-9][.)])(?:<\/strong>|<\/b>)?[:.]?\s*/, "").trim();
+    s = s.replace(/^\s*(?:\*\*|<strong>|<b>)?(?:\([a-zA-Z0-9]\)|[a-zA-Z0-9][.)])(?:\*\*|<\/strong>|<\/b>)?[:.]?\s*/, "").trim();
   }
   return s;
 }
@@ -1597,9 +1668,10 @@ async function viewPractice(rest, q) {
   const base = data.path;
 
   const mc = parseMultipleChoice(ex.task, ex);
+  const strictMC = isStrictMultipleChoice(ex.task, ex);
   const mcKey = `taskdashboard:mc:${MOD.id}:${topic.id}:${ex.num}`;
   let selectedOption = loadPref(mcKey, null);
-  const correctIdx = mc ? findCorrectOption(mc.options, after) : -1;
+  const correctIdx = (mc && strictMC) ? findCorrectOption(mc.options, after) : -1;
 
   $app.innerHTML = shell(`
     <div class="ex-head"><h1 id="exTitle"><span class="exnum">${esc(ex.num)}</span>${esc(ex.title)}</h1></div>
@@ -1626,7 +1698,7 @@ async function viewPractice(rest, q) {
             <div class="task-prompt md">${renderMarkdown(mc.prompt, base)}</div>
             <div class="mc-section">
               <div class="mc-heading">
-                <span class="mc-instruction">Select the correct answer:</span>
+                <span class="mc-instruction">${strictMC ? "Select the correct answer:" : "Select an option / question to focus on:"}</span>
                 ${selectedOption !== null && !solutionShown ? `<button type="button" class="btn quiet small" id="clearMcChoice">Clear choice</button>` : ""}
               </div>
               <div class="mc-options" role="radiogroup" aria-label="Multiple choice options">
@@ -1669,8 +1741,8 @@ async function viewPractice(rest, q) {
         taskArea.querySelectorAll(".mc-option").forEach((el) => {
           el.addEventListener("click", () => {
             const idx = parseInt(el.dataset.idx, 10);
-            selectedOption = idx;
-            savePref(mcKey, idx);
+            selectedOption = (selectedOption === idx) ? null : idx;
+            savePref(mcKey, selectedOption);
             draw();
           });
           el.addEventListener("keydown", (e) => {

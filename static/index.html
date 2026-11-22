@@ -23,6 +23,10 @@
       if (t === "light" || t === "dark") {
         document.documentElement.setAttribute("data-theme", t);
       }
+      var fs = localStorage.getItem("taskdashboard:font_size");
+      if (fs) {
+        document.documentElement.style.fontSize = fs + "%";
+      }
     } catch(e) {}
   })();
 </script>
@@ -34,6 +38,11 @@
   <a class="brand" href="/"><span class="logo" aria-hidden="true"></span><span id="brandName">TaskDashboard</span></a>
   <select id="modSel" class="modsel" aria-label="Switch module" hidden></select>
   <nav id="nav" aria-label="Sections"></nav>
+  <div class="font-size-ctrl" role="group" aria-label="Font size" title="Font size">
+    <button type="button" class="font-size-btn" id="fontDec" title="Decrease font size (A−)" aria-label="Decrease font size">A−</button>
+    <button type="button" class="font-size-val" id="fontReset" title="Click to reset font size (100%)" aria-label="Reset font size">100%</button>
+    <button type="button" class="font-size-btn" id="fontInc" title="Increase font size (A+)" aria-label="Increase font size">A+</button>
+  </div>
   <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
     <span class="theme-icon" id="themeIcon">☀️</span>
     <span class="theme-label" id="themeLabel">Theme</span>
