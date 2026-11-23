@@ -105,8 +105,11 @@ The frontend is a single-page application (SPA) driven by URL hashes.
 
 ### Routing & Navigation
 - Hash patterns:
-  - `#/`: Study plan / Overview
+  - `#/`: Study plan / Overview with Spaced Repetition queue and Study Tools strip
   - `#/practice`: Practice mode (or `#/practice/<topic_id>/<exercise_num>`)
+  - `#/mock`: Timed Mock Exam Simulator with locked solutions and 1-click AI grading
+  - `#/formulas`: Interactive Formula & Notation Hub with KaTeX formulas and Symbol Inspector
+  - `#/playground`: Interactive 2D Decision Boundary Playground with live classifiers (k-NN, LDA, QDA, Linear SVM, Kernel RBF SVM)
   - `#/materials`: Materials library (or `#/materials/<path>`)
   - `#/docs`: Markdown notes and lesson docs
   - `#/files`: File explorer and viewer
@@ -134,7 +137,8 @@ This ensures the cursor never gets swallowed by the PDF iframe during continuous
 - Located in the side panel under `#tabAssistant` (alongside Obsidian `#tabNotes`).
 - **Socratic System Prompt:** Configured to assist with math, machine learning, derivations, and exam traps without prematurely revealing solutions.
 - **Practice Reasoning Integration:** In Practice exercises, students can type or speak their thought process in a `.reasoning-box`. The AI Tutor critiques their rationale, identifying conceptual errors or confirming valid reasoning.
-- **Voice-to-Text:** Implemented with the browser's native `webkitSpeechRecognition` / `SpeechRecognition` Web Speech API (`wireVoiceToText`).
+- **Voice-to-Text & Speech Synthesis:** Implemented with the browser's native `webkitSpeechRecognition` for voice input and `speechSynthesis` (`🔊 Listen`) for audio readouts of AI tutor explanations.
+- **1-Click Note Clipping (`📥 Clip to notes`):** Appends explanations and derivations directly into the active Obsidian note with timestamps.
 - **Font Size Stepper:** User can adjust AI tutor text size dynamically (`A-` / `A+`, 12px–22px).
 
 ---

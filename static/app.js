@@ -809,14 +809,14 @@ function setNav(section) {
 /* Views and menu per module type. Add a new type here (and in serve.py MODULE_TYPES). */
 const TYPES = {
   project: {
-    nav: [["", "Overview"], ["docs", "Docs"], ["data", "Data"], ["experiments", "Experiments"], ["pairing", "Pairing"], ["files", "Files"], ["settings", "Settings"]],
+    nav: [["", "Overview"], ["docs", "Docs"], ["data", "Data"], ["experiments", "Experiments"], ["pairing", "Pairing"], ["files", "Files"]],
     views: () => ({ "": viewOverview, docs: viewDocs, files: viewFiles, data: viewData, pair: viewPair,
       experiments: viewExperiments, pairing: viewPairing, search: viewSearch, settings: viewSettings }),
     search: "Search docs…",
   },
   course: {
-    nav: [["", "Study plan"], ["practice", "Practice"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"], ["settings", "Settings"]],
-    views: () => ({ "": viewCourse, practice: viewPractice, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
+    nav: [["", "Study plan"], ["practice", "Practice"], ["mock", "Mock Exam"], ["formulas", "Formulas"], ["playground", "Playground"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"]],
+    views: () => ({ "": viewCourse, practice: viewPractice, mock: viewMockExam, formulas: viewFormulas, playground: viewPlayground, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
     search: "Search notes…",
   },
 };
@@ -2419,6 +2419,29 @@ async function viewCourse(_, q = {}) {
     <p class="lead">${totalEx ? `${doneEx} of ${totalEx} exercises solved.` : ""} ${c.progress.done} of ${c.progress.total} topics done.${examLine}</p>
     ${nextBlock}
     ${srQueueHtml}
+    <div class="study-tools-strip">
+      <a href="#/mock" class="tool-banner-card card">
+        <span class="tool-banner-icon" aria-hidden="true">📝</span>
+        <div>
+          <b>Mock Exam Simulator</b>
+          <span class="muted small">Timed exam conditions with AI tutor grading</span>
+        </div>
+      </a>
+      <a href="#/formulas" class="tool-banner-card card">
+        <span class="tool-banner-icon" aria-hidden="true">📐</span>
+        <div>
+          <b>Formulas &amp; Notation</b>
+          <span class="muted small">Core ML1 equations, symbols &amp; exam traps</span>
+        </div>
+      </a>
+      <a href="#/playground" class="tool-banner-card card">
+        <span class="tool-banner-icon" aria-hidden="true">🧪</span>
+        <div>
+          <b>2D Visual Playground</b>
+          <span class="muted small">Interactive classifiers &amp; decision boundaries</span>
+        </div>
+      </a>
+    </div>
     <h2>Study plan</h2>
     ${c.topics.length ? `<ol class="plan">${c.topics.map(topic).join("")}</ol>`
       : `<p class="muted">No topics yet. Add a <code>topics</code> list to <code>course.json</code> in ${esc(MOD.root)}; the TaskDashboard README shows the format.</p>`}
@@ -3234,9 +3257,10 @@ function closeAssistantDrawer() {
 function getAssistantChipsHtml() {
   if (activeTaskContext) {
     return `
+      <button type="button" class="prompt-chip" data-prompt="Drill me step-by-step on this exercise: ask me for the first mathematical step, then wait for my reply.">🎓 Step-by-step Socratic drill</button>
       <button type="button" class="prompt-chip" data-prompt="Explain the intuition behind this task in simple, plain English without heavy math.">💡 Intuition in plain English</button>
-      <button type="button" class="prompt-chip" data-prompt="Why is the solution correct, and what is the key trick or idea?">❓ Why is this solution correct?</button>
       <button type="button" class="prompt-chip" data-prompt="Explain each mathematical formula and symbol in this task step-by-step.">📐 Explain formulas & symbols</button>
+      <button type="button" class="prompt-chip" data-prompt="What is the most common exam trap or mistake students make on this type of problem?">⚠️ Common exam trap</button>
       <button type="button" class="prompt-chip" data-prompt="Give me a gentle hint for this exercise without giving away the full answer.">🧩 Gentle hint (no spoilers)</button>
     `;
   }
@@ -3244,6 +3268,7 @@ function getAssistantChipsHtml() {
     <button type="button" class="prompt-chip" data-prompt="What is the Bayes error in simple terms, and why is it called irreducible?">💡 What is Bayes error?</button>
     <button type="button" class="prompt-chip" data-prompt="Explain convex and concave functions simply with visual intuition.">📐 Convex vs Concave</button>
     <button type="button" class="prompt-chip" data-prompt="What are Lagrange multipliers and KKT conditions in plain English?">⚖️ Lagrange & KKT intuition</button>
+    <button type="button" class="prompt-chip" data-prompt="What is Mercer's theorem, and why is the Gram matrix required to be positive semi-definite?">🧪 Mercer's theorem intuition</button>
     <button type="button" class="prompt-chip" data-prompt="What is a loss function in machine learning, and why do we need it?">🎯 What is a loss function?</button>
   `;
 }
@@ -3260,6 +3285,107 @@ function renderGroundingChips(assistantEl, grounding) {
   }
   gBox.innerHTML = `<span class="grounding-label" title="Referenced course slide pages">📚 Course references:</span> ` +
     grounding.map(g => `<a class="grounding-chip" href="#/materials/${esc(g.path)}${g.page ? "?page=" + esc(g.page) : ""}" target="_blank" rel="noopener" title="${esc(g.snippet || '')}"><b>${esc(g.file)}</b> (p. ${esc(g.page)})</a>`).join(" ");
+}
+
+let currentSpeakingBtn = null;
+
+function speakAssistantMsg(content, btn) {
+  if (!("speechSynthesis" in window)) {
+    alert("Speech synthesis is not supported in this browser.");
+    return;
+  }
+  if (window.speechSynthesis.speaking) {
+    window.speechSynthesis.cancel();
+    if (currentSpeakingBtn) {
+      currentSpeakingBtn.innerHTML = "🔊 Listen";
+      if (currentSpeakingBtn === btn) {
+        currentSpeakingBtn = null;
+        return;
+      }
+    }
+  }
+
+  let text = (content || "")
+    .replace(/\$\$(.*?)\$\$/gs, " mathematical formula ")
+    .replace(/\$(.*?)\$/g, " $1 ")
+    .replace(/```[\s\S]*?```/g, " code block omitted ")
+    .replace(/[*#_`~>]/g, "")
+    .replace(/\[(.*?)\]\(.*?\)/g, "$1")
+    .trim();
+
+  if (!text) return;
+
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.rate = 1.05;
+  utter.pitch = 1.0;
+
+  btn.innerHTML = "⏹ Stop";
+  currentSpeakingBtn = btn;
+
+  utter.onend = () => {
+    btn.innerHTML = "🔊 Listen";
+    if (currentSpeakingBtn === btn) currentSpeakingBtn = null;
+  };
+  utter.onerror = () => {
+    btn.innerHTML = "🔊 Listen";
+    if (currentSpeakingBtn === btn) currentSpeakingBtn = null;
+  };
+
+  window.speechSynthesis.speak(utter);
+}
+
+async function clipAssistantMsgToNotes(content, btn) {
+  if (!content) return;
+  const originalText = btn.innerHTML;
+  btn.innerHTML = "⏳ Clipping…";
+  btn.disabled = true;
+
+  const timestamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const clipBlock = `\n\n---\n### ✦ AI Tutor (${timestamp})\n${content}\n`;
+
+  const noteTa = document.getElementById("noteInput");
+  if (noteTa) {
+    noteTa.value = (noteTa.value || "").trimEnd() + clipBlock;
+    noteTa.dispatchEvent(new Event("input", { bubbles: true }));
+    btn.innerHTML = "✓ Clipped to note!";
+    setTimeout(() => { btn.innerHTML = originalText; btn.disabled = false; }, 2000);
+    return;
+  }
+
+  const sourcePath = activeTaskContext?.path || (location.hash.includes("/practice/") ? "practice_notes.md" : "study_notes.md");
+  try {
+    const existing = await api("note", { path: sourcePath }).catch(() => ({ body: "", frontmatter: {} }));
+    const newBody = (existing.body || "").trimEnd() + clipBlock;
+    await api("note", { path: sourcePath, body: newBody, frontmatter: existing.frontmatter || {} });
+    btn.innerHTML = "✓ Clipped to note!";
+  } catch (err) {
+    btn.innerHTML = "⚠️ Failed to save";
+  }
+  setTimeout(() => { btn.innerHTML = originalText; btn.disabled = false; }, 2000);
+}
+
+function renderAssistantMsgActions(assistantEl, msg) {
+  if (!assistantEl || !msg || !msg.content) return;
+  let act = assistantEl.querySelector(".chat-msg-actions");
+  if (!act) {
+    act = document.createElement("div");
+    act.className = "chat-msg-actions";
+    assistantEl.appendChild(act);
+  }
+  act.innerHTML = `
+    <button type="button" class="chat-act-btn clip-note-btn" title="Append this explanation to active Obsidian note">📥 Clip to notes</button>
+    <button type="button" class="chat-act-btn speak-btn" title="Read aloud (Text to Speech)">🔊 Listen</button>
+    <button type="button" class="chat-act-btn copy-btn" title="Copy message text">📋 Copy</button>
+  `;
+  act.querySelector(".clip-note-btn").onclick = (e) => clipAssistantMsgToNotes(msg.content, e.currentTarget);
+  act.querySelector(".speak-btn").onclick = (e) => speakAssistantMsg(msg.content, e.currentTarget);
+  act.querySelector(".copy-btn").onclick = async (e) => {
+    await navigator.clipboard.writeText(msg.content);
+    const b = e.currentTarget;
+    const old = b.textContent;
+    b.textContent = "✓ Copied!";
+    setTimeout(() => (b.textContent = old), 1500);
+  };
 }
 
 function renderMessagesList(msgList) {
@@ -3294,17 +3420,41 @@ function renderMessagesList(msgList) {
           ${m.grounding.map(g => `<a class="grounding-chip" href="#/materials/${esc(g.path)}${g.page ? "?page=" + esc(g.page) : ""}" target="_blank" rel="noopener" title="${esc(g.snippet || '')}"><b>${esc(g.file)}</b> (p. ${esc(g.page)})</a>`).join(" ")}
         </div>
       ` : "";
+      const actionsHtml = m.content ? `
+        <div class="chat-msg-actions">
+          <button type="button" class="chat-act-btn clip-note-btn" title="Append this explanation to active Obsidian note">📥 Clip to notes</button>
+          <button type="button" class="chat-act-btn speak-btn" title="Read aloud (Text to Speech)">🔊 Listen</button>
+          <button type="button" class="chat-act-btn copy-btn" title="Copy text">📋 Copy</button>
+        </div>
+      ` : "";
       html += `
-        <div class="chat-msg assistant">
+        <div class="chat-msg assistant" data-msg-idx="${assistantMessages.indexOf(m)}">
           <div class="msg-author">AI Tutor (qwen2.5:7b)</div>
           ${gHtml}
           <div class="md">${renderMarkdown(m.content, "")}</div>
+          ${actionsHtml}
         </div>
       `;
     }
   }
   msgList.innerHTML = html;
   msgList.scrollTop = msgList.scrollHeight;
+
+  msgList.querySelectorAll(".chat-msg.assistant").forEach(el => {
+    const idx = parseInt(el.dataset.msgIdx, 10);
+    const msg = assistantMessages[idx];
+    if (msg) {
+      el.querySelector(".clip-note-btn")?.addEventListener("click", (e) => clipAssistantMsgToNotes(msg.content, e.currentTarget));
+      el.querySelector(".speak-btn")?.addEventListener("click", (e) => speakAssistantMsg(msg.content, e.currentTarget));
+      el.querySelector(".copy-btn")?.addEventListener("click", async (e) => {
+        await navigator.clipboard.writeText(msg.content);
+        const b = e.currentTarget;
+        const old = b.textContent;
+        b.textContent = "✓ Copied!";
+        setTimeout(() => (b.textContent = old), 1500);
+      });
+    }
+  });
 }
 
 const TUTOR_FONT_SIZES = [85, 92, 100, 110, 120, 130, 145];
@@ -3560,6 +3710,7 @@ async function sendAssistantMessage(text, container) {
       sendBtn.classList.remove("stop");
     }
     mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "");
+    renderAssistantMsgActions(assistantEl, assistantMsg);
     msgList.scrollTop = msgList.scrollHeight;
     saveAssistantHistory();
   }
@@ -4046,6 +4197,1303 @@ function initLayoutResizers() {
     }
   });
 }
+
+/* ================================================================
+   1. FORMULA & NOTATION REFERENCE HUB (#/formulas)
+   ================================================================ */
+
+const ML1_FORMULAS = [
+  {
+    id: "bayes-rule",
+    topic: 1,
+    category: "Bayes Decision Theory",
+    title: "Bayes Decision Rule & Posterior Probability",
+    latex: "P(\\omega_j \\mid \\mathbf{x}) = \\frac{p(\\mathbf{x} \\mid \\omega_j) P(\\omega_j)}{p(\\mathbf{x})} = \\frac{p(\\mathbf{x} \\mid \\omega_j) P(\\omega_j)}{\\sum_{k=1}^C p(\\mathbf{x} \\mid \\omega_k) P(\\omega_k)}",
+    rule: "\\text{Decide } \\omega_1 \\text{ if } P(\\omega_1 \\mid \\mathbf{x}) > P(\\omega_2 \\mid \\mathbf{x}) \\iff \\frac{p(\\mathbf{x} \\mid \\omega_1)}{p(\\mathbf{x} \\mid \\omega_2)} > \\frac{P(\\omega_2)}{P(\\omega_1)}",
+    intuition: "Combines prior knowledge P(ω) with observed data evidence p(x|ω) to minimize overall classification error probability. The denominator p(x) acts as a normalizing constant so probabilities sum to 1.",
+    symbols: [
+      { sym: "P(\\omega_j \\mid \\mathbf{x})", dim: "Scalar ∈ [0, 1]", role: "Posterior probability of class ω_j given feature vector x." },
+      { sym: "p(\\mathbf{x} \\mid \\omega_j)", dim: "Density ≥ 0", role: "Class-conditional density (likelihood of observing feature x given class ω_j)." },
+      { sym: "P(\\omega_j)", dim: "Scalar ∈ [0, 1]", role: "Prior probability of class ω_j before observing any feature measurements." },
+      { sym: "p(\\mathbf{x})", dim: "Density > 0", role: "Evidence / total probability density: sum of likelihoods weighted by priors." }
+    ],
+    trap: "Class-conditional densities p(x|ω) can be greater than 1 because they integrate to 1 over continuous space, unlike discrete probabilities."
+  },
+  {
+    id: "bayes-risk",
+    topic: 1,
+    category: "Bayes Decision Theory",
+    title: "Expected Risk & Zero-One Loss",
+    latex: "R(\\alpha_i \\mid \\mathbf{x}) = \\sum_{j=1}^C \\lambda(\\alpha_i \\mid \\omega_j) P(\\omega_j \\mid \\mathbf{x})",
+    rule: "\\lambda(\\alpha_i \\mid \\omega_j) = \\begin{cases} 0 & \\text{if } i = j \\text{ (correct)} \\\\ 1 & \\text{if } i \\neq j \\text{ (error)} \\end{cases} \\implies R(\\alpha_i \\mid \\mathbf{x}) = 1 - P(\\omega_i \\mid \\mathbf{x})",
+    intuition: "Instead of assuming all errors have equal penalty, expected risk weights errors by a cost matrix λ_ij. Minimizing expected risk with 0-1 loss is mathematically identical to choosing the maximum posterior probability.",
+    symbols: [
+      { sym: "R(\\alpha_i \\mid \\mathbf{x})", dim: "Scalar ≥ 0", role: "Conditional risk (expected loss) of taking action α_i given observation x." },
+      { sym: "\\lambda(\\alpha_i \\mid \\omega_j)", dim: "Matrix C × C", role: "Loss incurred when deciding class i when true state is class j." },
+      { sym: "P(\\text{error})", dim: "Scalar ∈ [0, 1]", role: "Bayes error rate: the lowest achievable error rate for the given distributions." }
+    ],
+    trap: "If loss is asymmetric (e.g. false negative is 10× worse than false positive), the decision threshold shifts away from equal posterior probability."
+  },
+  {
+    id: "gaussian-density",
+    topic: 2,
+    category: "Gaussian & Binary Densities",
+    title: "Multivariate Normal Density & Mahalanobis Distance",
+    latex: "p(\\mathbf{x}) = \\frac{1}{(2\\pi)^{d/2} |\\boldsymbol{\\Sigma}|^{1/2}} \\exp\\left(-\\frac{1}{2}(\\mathbf{x} - \\boldsymbol{\\mu})^T \\boldsymbol{\\Sigma}^{-1} (\\mathbf{x} - \\boldsymbol{\\mu})\\right)",
+    rule: "r^2 = (\\mathbf{x} - \\boldsymbol{\\mu})^T \\boldsymbol{\\Sigma}^{-1} (\\mathbf{x} - \\boldsymbol{\\mu}) \\quad \\text{(Squared Mahalanobis Distance)}",
+    intuition: "Contours of equal probability are ellipsoids centered at μ. The axes of the ellipsoids point along the eigenvectors of the covariance matrix Σ, and axis lengths are proportional to the square root of eigenvalues.",
+    symbols: [
+      { sym: "\\mathbf{x}", dim: "\\mathbb{R}^d \\text{ vector}", role: "Feature vector of d dimensions." },
+      { sym: "\\boldsymbol{\\mu}", dim: "\\mathbb{R}^d \\text{ vector}", role: "Mean vector (center of mass of the Gaussian cluster)." },
+      { sym: "\\boldsymbol{\\Sigma}", dim: "d \\times d \\text{ matrix}", role: "Covariance matrix (symmetric and positive semi-definite)." },
+      { sym: "|\\boldsymbol{\\Sigma}|", dim: "Scalar > 0", role: "Determinant of covariance matrix, measuring total cluster volume." }
+    ],
+    trap: "The inverse Σ⁻¹ only exists if Σ is strictly positive definite (full rank). If any eigenvalue is zero, features are collinear."
+  },
+  {
+    id: "discriminant-cases",
+    topic: 2,
+    category: "Gaussian & Binary Densities",
+    title: "Gaussian Discriminants: Linear (LDA) vs Quadratic (QDA)",
+    latex: "g_i(\\mathbf{x}) = -\\frac{1}{2}(\\mathbf{x} - \\boldsymbol{\\mu}_i)^T \\boldsymbol{\\Sigma}_i^{-1} (\\mathbf{x} - \\boldsymbol{\\mu}_i) - \\frac{1}{2}\\ln|\\boldsymbol{\\Sigma}_i| + \\ln P(\\omega_i)",
+    rule: "\\text{Case 1 and 2: } \\boldsymbol{\\Sigma}_1 = \\boldsymbol{\\Sigma}_2 \\implies \\text{Linear boundary (LDA)}. \\quad \\text{Case 3: } \\boldsymbol{\\Sigma}_1 \\neq \\boldsymbol{\\Sigma}_2 \\implies \\text{Quadratic boundary (QDA)}.",
+    intuition: "When covariance matrices are identical, quadratic terms xᵀΣ⁻¹x cancel out in the boundary equation g₁(x) - g₂(x) = 0, producing a planar boundary. When covariances differ, the quadratic terms remain, producing conic sections (parabolas, hyperbolas, ellipses).",
+    symbols: [
+      { sym: "g_i(\\mathbf{x})", dim: "Scalar", role: "Discriminant function for class i." },
+      { sym: "\\mathbf{w}", dim: "\\mathbb{R}^d \\text{ vector}", role: "Normal vector to the linear decision hyperplane: w = Σ⁻¹(μ₁ - μ₂)." },
+      { sym: "w_0", dim: "Scalar", role: "Bias threshold shifting the hyperplane along w." }
+    ],
+    trap: "Equal covariance does NOT imply diagonal covariance. Even with correlation between features, equal covariances yield linear boundaries."
+  },
+  {
+    id: "fisher-discriminant",
+    topic: 3,
+    category: "Linear Discriminants & Fisher",
+    title: "Fisher's Linear Discriminant & Scatter Matrices",
+    latex: "J(\\mathbf{w}) = \\frac{\\mathbf{w}^T \\mathbf{S}_B \\mathbf{w}}{\\mathbf{w}^T \\mathbf{S}_W \\mathbf{w}} \\implies \\mathbf{w}^* \\propto \\mathbf{S}_W^{-1} (\\mathbf{m}_1 - \\mathbf{m}_2)",
+    rule: "\\mathbf{S}_W = \\sum_{i \\in \\{1,2\\}} \\sum_{\\mathbf{x} \\in \\mathcal{D}_i} (\\mathbf{x} - \\mathbf{m}_i)(\\mathbf{x} - \\mathbf{m}_i)^T, \\quad \\mathbf{S}_B = (\\mathbf{m}_1 - \\mathbf{m}_2)(\\mathbf{m}_1 - \\mathbf{m}_2)^T",
+    intuition: "Fisher seeks a 1D projection w that maximizes between-class variance while minimizing within-class variance, ensuring projected class clusters are tight and far apart.",
+    symbols: [
+      { sym: "J(\\mathbf{w})", dim: "Scalar > 0", role: "Fisher criterion (Rayleigh quotient)." },
+      { sym: "\\mathbf{S}_W", dim: "d \\times d \\text{ matrix}", role: "Within-class scatter matrix measuring internal spread within clusters." },
+      { sym: "\\mathbf{S}_B", dim: "d \\times d \\text{ matrix}", role: "Between-class scatter matrix of rank 1 in 2-class problems." },
+      { sym: "\\mathbf{w}^*", dim: "\\mathbb{R}^d \\text{ vector}", role: "Optimal projection direction vector." }
+    ],
+    trap: "Fisher does not assume Gaussian distributions to derive w*, but if data are Gaussian with equal covariance, Fisher is optimal and equivalent to LDA."
+  },
+  {
+    id: "svm-primal-dual",
+    topic: 4,
+    category: "Support Vector Machines",
+    title: "Soft-Margin SVM: Primal & Dual Formulations",
+    latex: "\\min_{\\mathbf{w}, b, \\boldsymbol{\\xi}} \\frac{1}{2}\\|\\mathbf{w}\\|^2 + C \\sum_{i=1}^N \\xi_i \\quad \\text{s.t.} \\quad y_i(\\mathbf{w}^T \\mathbf{x}_i + b) \\ge 1 - \\xi_i, \\; \\xi_i \\ge 0",
+    rule: "\\max_{\\boldsymbol{\\alpha}} \\sum_{i=1}^N \\alpha_i - \\frac{1}{2}\\sum_{i=1}^N\\sum_{j=1}^N \\alpha_i \\alpha_j y_i y_j (\\mathbf{x}_i^T \\mathbf{x}_j) \\quad \\text{s.t.} \\quad 0 \\le \\alpha_i \\le C, \\; \\sum_{i=1}^N \\alpha_i y_i = 0",
+    intuition: "Maximizes the geometric margin 2/||w|| while penalizing points that violate the margin by slack ξ_i weighted by C. The dual depends only on pairwise inner products x_iᵀx_j, enabling the kernel trick.",
+    symbols: [
+      { sym: "\\mathbf{w}", dim: "\\mathbb{R}^d \\text{ vector}", role: "Normal vector to separating hyperplane: w = ∑ α_i y_i x_i." },
+      { sym: "C", dim: "Scalar > 0", role: "Regularization trade-off: large C penalizes errors heavily (narrower margin, less tolerant)." },
+      { sym: "\\xi_i", dim: "Scalar ≥ 0", role: "Slack variable: distance point x_i penetrates into or across the margin gutter." },
+      { sym: "\\alpha_i", dim: "Scalar ∈ [0, C]", role: "Lagrange multiplier for data point i." }
+    ],
+    trap: "Points with α_i = 0 have no influence on the decision boundary. Only support vectors (α_i > 0) determine the model!"
+  },
+  {
+    id: "svm-kkt",
+    topic: 4,
+    category: "Support Vector Machines",
+    title: "KKT Conditions & Three Types of Points in SVM",
+    latex: "\\alpha_i [y_i(\\mathbf{w}^T \\mathbf{x}_i + b) - 1 + \\xi_i] = 0 \\quad \\text{and} \\quad (C - \\alpha_i)\\xi_i = 0",
+    rule: "\\begin{cases} \\alpha_i = 0 & \\implies \\xi_i = 0, \\; y_i f(\\mathbf{x}_i) > 1 & \\text{(Correctly classified outside margin)} \\\\ 0 < \\alpha_i < C & \\implies \\xi_i = 0, \\; y_i f(\\mathbf{x}_i) = 1 & \\text{(Free support vector on margin gutter)} \\\\ \\alpha_i = C & \\implies \\xi_i > 0, \\; y_i f(\\mathbf{x}_i) \\le 1 & \\text{(Bounded support vector inside margin / error)} \\end{cases}",
+    intuition: "Karush-Kuhn-Tucker (KKT) complementary slackness conditions govern the exact behavior of every training point: whether it is ignored, defines the margin boundary, or violates the margin.",
+    symbols: [
+      { sym: "y_i f(\\mathbf{x}_i)", dim: "Scalar", role: "Functional margin: ≥ 1 means correctly classified on or outside margin." },
+      { sym: "b", dim: "Scalar", role: "Hyperplane bias: solved using any free support vector where 0 < α_k < C." }
+    ],
+    trap: "Do not compute bias b using a bounded support vector (α_i = C) because its slack ξ_i is unknown and non-zero!"
+  },
+  {
+    id: "mercer-kernels",
+    topic: 5,
+    category: "Kernel Methods",
+    title: "The Kernel Trick & Mercer's Theorem",
+    latex: "k(\\mathbf{x}, \\mathbf{z}) = \\langle \\phi(\\mathbf{x}), \\phi(\\mathbf{z}) \\rangle, \\quad K_{ij} = k(\\mathbf{x}_i, \\mathbf{x}_j) \\succeq 0",
+    rule: "k_{\\text{poly}}(\\mathbf{x}, \\mathbf{z}) = (\\mathbf{x}^T \\mathbf{z} + c)^d, \\quad k_{\\text{rbf}}(\\mathbf{x}, \\mathbf{z}) = \\exp(-\\gamma \\|\\mathbf{x} - \\mathbf{z}\\|^2) = \\exp\\left(-\\frac{\\|\\mathbf{x} - \\mathbf{z}\\|^2}{2\\sigma^2}\\right)",
+    intuition: "Maps low-dimensional input vectors x into high-dimensional (or infinite-dimensional) feature space φ(x) implicitly, without ever computing coordinates in feature space directly.",
+    symbols: [
+      { sym: "k(\\mathbf{x}, \\mathbf{z})", dim: "Scalar", role: "Kernel function measuring similarity between x and z." },
+      { sym: "\\phi(\\mathbf{x})", dim: "\\text{Hilbert space vector}", role: "Nonlinear feature map." },
+      { sym: "\\mathbf{K}", dim: "N \\times N \\text{ matrix}", role: "Gram matrix: symmetric and positive semi-definite (all eigenvalues ≥ 0)." },
+      { sym: "\\gamma", dim: "Scalar > 0", role: "RBF kernel spread parameter: large γ causes narrow peaks (overfitting risks)." }
+    ],
+    trap: "Not all similarity functions are valid kernels. A kernel must produce a positive semi-definite Gram matrix for ANY dataset."
+  },
+  {
+    id: "pca-variance",
+    topic: 6,
+    category: "Dimensionality Reduction & PCA",
+    title: "Principal Component Analysis & Eigenvalue Spectrum",
+    latex: "\\mathbf{S} \\mathbf{u}_i = \\lambda_i \\mathbf{u}_i, \\quad \\mathbf{S} = \\frac{1}{N}\\sum_{i=1}^N (\\mathbf{x}_i - \\bar{\\mathbf{x}})(\\mathbf{x}_i - \\bar{\\mathbf{x}})^T",
+    rule: "\\text{Variance Explained Ratio: } \\frac{\\sum_{i=1}^k \\lambda_i}{\\sum_{j=1}^d \\lambda_j} = \\frac{\\sum_{i=1}^k \\lambda_i}{\\mathrm{Tr}(\\mathbf{S})}, \\quad \\text{Reconstruction Error: } E_k = \\sum_{j=k+1}^d \\lambda_j",
+    intuition: "PCA projects data onto orthogonal axes that maximize sample variance, equivalent to minimizing squared reconstruction error. The trace of covariance S is the total variance in the dataset.",
+    symbols: [
+      { sym: "\\mathbf{S}", dim: "d \\times d \\text{ matrix}", role: "Sample covariance matrix." },
+      { sym: "\\mathbf{u}_i", dim: "\\mathbb{R}^d \\text{ vector}", role: "Eigenvector of unit norm: principal axis direction." },
+      { sym: "\\lambda_i", dim: "Scalar ≥ 0", role: "Eigenvalue: variance of data projected along principal axis u_i." },
+      { sym: "\\mathrm{Tr}(\\mathbf{S})", dim: "Scalar ≥ 0", role: "Trace of S: sum of diagonal elements, equal to sum of all eigenvalues." }
+    ],
+    trap: "PCA is sensitive to feature scaling. If one feature has variance 1000 and another 1, PCA will align purely with the first unless features are standardized."
+  }
+];
+
+async function viewFormulas(_, q = {}) {
+  document.title = "Formulas & Notation – TaskDashboard";
+  const activeCat = q.cat || "all";
+  const searchTerm = (q.q || "").toLowerCase().trim();
+
+  function renderTex(latex, displayMode = true) {
+    if (!latex) return "";
+    if (window.katex) {
+      try {
+        return katex.renderToString(latex, { displayMode, throwOnError: false });
+      } catch (_) {}
+    }
+    return esc(latex);
+  }
+
+  const categories = ["all", "Bayes Decision Theory", "Gaussian & Binary Densities", "Linear Discriminants & Fisher", "Support Vector Machines", "Kernel Methods", "Dimensionality Reduction & PCA"];
+
+  const filtered = ML1_FORMULAS.filter(f => {
+    if (activeCat !== "all" && f.category !== activeCat) return false;
+    if (!searchTerm) return true;
+    const hay = (f.title + " " + f.category + " " + f.intuition + " " + (f.trap || "") + " " + f.symbols.map(s => s.role + " " + s.sym).join(" ")).toLowerCase();
+    return hay.includes(searchTerm);
+  });
+
+  const catTabsHtml = categories.map(c => `
+    <button type="button" class="tab-btn ${activeCat === c ? "on" : ""}" data-cat="${esc(c)}">${c === "all" ? "All Topics" : esc(c)}</button>
+  `).join("");
+
+  $app.innerHTML = `
+    <div class="page formulas-page">
+      <div class="formulas-head">
+        <div>
+          <h1>📐 Formulas &amp; Notation Reference Hub</h1>
+          <p class="lead">Core Machine Learning 1 mathematical formulations, intuition, dimensional shapes, and common exam traps.</p>
+        </div>
+        <div class="formulas-search-box">
+          <input type="search" id="formulaSearchInput" placeholder="Filter by formula, variable, or keyword (e.g. Bayes, scatter, alpha, KKT)..." value="${esc(q.q || "")}">
+        </div>
+      </div>
+
+      <div class="tabs formulas-tabs" id="formulaCatTabs">
+        ${catTabsHtml}
+      </div>
+
+      <p class="muted small">${filtered.length} formula${filtered.length === 1 ? "" : "s"} shown</p>
+
+      <div class="formulas-grid">
+        ${filtered.map(f => `
+          <article class="formula-card card" id="f-${f.id}">
+            <div class="formula-card-head">
+              <span class="badge b-T${f.topic}">Topic ${f.topic}</span>
+              <span class="formula-category muted small">${esc(f.category)}</span>
+              <span class="sp"></span>
+              <a href="#/practice/${f.topic}" class="small">Practise Topic ${f.topic} →</a>
+            </div>
+
+            <h2 class="formula-title">${esc(f.title)}</h2>
+
+            <div class="formula-latex-box">
+              ${renderTex(f.latex, true)}
+            </div>
+
+            ${f.rule ? `
+              <div class="formula-rule-box">
+                <span class="rule-label">Decision Rule / Formulation:</span>
+                <div>${renderTex(f.rule, true)}</div>
+              </div>
+            ` : ""}
+
+            <div class="formula-intuition">
+              <b>Intuition:</b> ${esc(f.intuition)}
+            </div>
+
+            <details class="formula-symbols-details">
+              <summary><b>🔍 Symbol &amp; Dimension Inspector (${f.symbols.length} variables)</b></summary>
+              <div class="tbl-wrap" style="margin-top:8px">
+                <table class="symbols-table">
+                  <thead>
+                    <tr><th>Symbol</th><th>Dimension / Type</th><th>Mathematical Role &amp; Meaning</th></tr>
+                  </thead>
+                  <tbody>
+                    ${f.symbols.map(s => `
+                      <tr>
+                        <td class="mono"><code>${renderTex(s.sym, false)}</code></td>
+                        <td><span class="badge">${renderTex(s.dim, false)}</span></td>
+                        <td>${esc(s.role)}</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+
+            ${f.trap ? `
+              <div class="formula-trap-callout">
+                <span class="trap-icon" aria-hidden="true">⚠️</span>
+                <div><b>Exam Trap to Watch:</b> ${esc(f.trap)}</div>
+              </div>
+            ` : ""}
+          </article>
+        `).join("") || '<div class="empty">No matching formulas found. Try another search term.</div>'}
+      </div>
+    </div>
+  `;
+
+  // Wire search input
+  const searchInp = document.getElementById("formulaSearchInput");
+  searchInp?.addEventListener("input", (e) => {
+    const val = e.target.value;
+    const url = new URLSearchParams(location.hash.split("?")[1] || "");
+    if (val) url.set("q", val); else url.delete("q");
+    if (activeCat && activeCat !== "all") url.set("cat", activeCat);
+    location.hash = "#/formulas" + (url.toString() ? "?" + url.toString() : "");
+  });
+
+  // Wire category tabs
+  document.getElementById("formulaCatTabs")?.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const cat = btn.dataset.cat;
+      const url = new URLSearchParams(location.hash.split("?")[1] || "");
+      if (cat && cat !== "all") url.set("cat", cat); else url.delete("cat");
+      if (searchInp?.value) url.set("q", searchInp.value);
+      location.hash = "#/formulas" + (url.toString() ? "?" + url.toString() : "");
+    });
+  });
+
+  if (window.renderMathInElement) {
+    try { window.renderMathInElement($app); } catch (e) {}
+  }
+}
+
+/* ================================================================
+   2. INTERACTIVE 2D DECISION PLAYGROUND (#/playground)
+   ================================================================ */
+
+let playDataset = [];
+let playClassifier = "knn"; // "knn", "lda", "qda", "svm_lin", "svm_rbf"
+let playParams = { k: 3, C: 1.0, gamma: 0.5 };
+let playTool = "c1"; // "c1" (Blue), "c2" (Red), "drag"
+let draggedPoint = null;
+
+function generatePlayDataset(type) {
+  const pts = [];
+  function randn() {
+    let u = 0, v = 0;
+    while(u === 0) u = Math.random();
+    while(v === 0) v = Math.random();
+    return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+  }
+
+  if (type === "separable") {
+    for (let i = 0; i < 16; i++) pts.push({ x: -2.0 + randn() * 0.7, y: -1.4 + randn() * 0.7, label: 1 });
+    for (let i = 0; i < 16; i++) pts.push({ x: 2.0 + randn() * 0.7, y: 1.4 + randn() * 0.7, label: -1 });
+  } else if (type === "overlapping") {
+    for (let i = 0; i < 22; i++) pts.push({ x: -1.0 + randn() * 1.1, y: -0.6 + randn() * 1.1, label: 1 });
+    for (let i = 0; i < 22; i++) pts.push({ x: 1.0 + randn() * 1.1, y: 0.6 + randn() * 1.1, label: -1 });
+  } else if (type === "concentric") {
+    for (let i = 0; i < 16; i++) {
+      const th = Math.random() * 2 * Math.PI, r = 1.2 + randn() * 0.25;
+      pts.push({ x: r * Math.cos(th), y: r * Math.sin(th), label: 1 });
+    }
+    for (let i = 0; i < 24; i++) {
+      const th = Math.random() * 2 * Math.PI, r = 3.2 + randn() * 0.3;
+      pts.push({ x: r * Math.cos(th), y: r * Math.sin(th), label: -1 });
+    }
+  } else if (type === "xor") {
+    for (let i = 0; i < 10; i++) pts.push({ x: 2.0 + randn() * 0.6, y: 2.0 + randn() * 0.6, label: 1 });
+    for (let i = 0; i < 10; i++) pts.push({ x: -2.0 + randn() * 0.6, y: -2.0 + randn() * 0.6, label: 1 });
+    for (let i = 0; i < 10; i++) pts.push({ x: -2.0 + randn() * 0.6, y: 2.0 + randn() * 0.6, label: -1 });
+    for (let i = 0; i < 10; i++) pts.push({ x: 2.0 + randn() * 0.6, y: -2.0 + randn() * 0.6, label: -1 });
+  }
+  return pts;
+}
+
+function trainPlaygroundClassifier(pts, clf, params) {
+  if (!pts.length) return { predict: () => 0, info: "Add points to begin." };
+
+  const c1 = pts.filter(p => p.label === 1);
+  const c2 = pts.filter(p => p.label === -1);
+
+  if (clf === "knn") {
+    const k = Math.min(pts.length, Math.max(1, params.k % 2 === 0 ? params.k + 1 : params.k));
+    return {
+      predict: (x, y) => {
+        const dists = pts.map(p => ({ d: (p.x - x) ** 2 + (p.y - y) ** 2, l: p.label }));
+        dists.sort((a, b) => a.d - b.d);
+        let score = 0;
+        for (let i = 0; i < k; i++) score += dists[i].l;
+        return score;
+      },
+      supportVectors: [],
+      info: `k-NN (k = ${k}): Majority vote of nearest ${k} neighbors in Euclidean space.`
+    };
+  }
+
+  if (clf === "lda") {
+    if (!c1.length || !c2.length) return { predict: () => (c1.length ? 1 : -1), supportVectors: [], info: "Need points from both classes for LDA." };
+    const m1 = [c1.reduce((s, p) => s + p.x, 0) / c1.length, c1.reduce((s, p) => s + p.y, 0) / c1.length];
+    const m2 = [c2.reduce((s, p) => s + p.x, 0) / c2.length, c2.reduce((s, p) => s + p.y, 0) / c2.length];
+    let sxx = 0, sxy = 0, syy = 0;
+    for (const p of c1) { sxx += (p.x - m1[0]) ** 2; sxy += (p.x - m1[0]) * (p.y - m1[1]); syy += (p.y - m1[1]) ** 2; }
+    for (const p of c2) { sxx += (p.x - m2[0]) ** 2; sxy += (p.x - m2[0]) * (p.y - m2[1]); syy += (p.y - m2[1]) ** 2; }
+    const denom = Math.max(1, pts.length - 2);
+    sxx = sxx / denom + 0.05; syy = syy / denom + 0.05; sxy = sxy / denom;
+    const det = sxx * syy - sxy * sxy;
+    const invXX = syy / det, invXY = -sxy / det, invYY = sxx / det;
+    const diff = [m1[0] - m2[0], m1[1] - m2[1]];
+    const w = [invXX * diff[0] + invXY * diff[1], invXY * diff[0] + invYY * diff[1]];
+    const mid = [(m1[0] + m2[0]) / 2, (m1[1] + m2[1]) / 2];
+    const w0 = -(w[0] * mid[0] + w[1] * mid[1]) + Math.log(c1.length / c2.length);
+    return {
+      predict: (x, y) => w[0] * x + w[1] * y + w0,
+      supportVectors: [],
+      margin: 2 / Math.sqrt(w[0] * w[0] + w[1] * w[1] + 1e-6),
+      info: `Bayes Linear Discriminant (LDA): Assumes equal covariance Σ₁ = Σ₂. Boundary is a straight hyperplane.`
+    };
+  }
+
+  if (clf === "qda") {
+    if (c1.length < 2 || c2.length < 2) return { predict: () => (c1.length ? 1 : -1), supportVectors: [], info: "Need ≥ 2 points per class for QDA." };
+    const m1 = [c1.reduce((s, p) => s + p.x, 0) / c1.length, c1.reduce((s, p) => s + p.y, 0) / c1.length];
+    const m2 = [c2.reduce((s, p) => s + p.x, 0) / c2.length, c2.reduce((s, p) => s + p.y, 0) / c2.length];
+    function getCov(cls, m) {
+      let xx = 0, xy = 0, yy = 0;
+      for (const p of cls) { xx += (p.x - m[0]) ** 2; xy += (p.x - m[0]) * (p.y - m[1]); yy += (p.y - m[1]) ** 2; }
+      const N = cls.length - 1 || 1;
+      xx = xx / N + 0.08; yy = yy / N + 0.08; xy = xy / N;
+      const det = xx * yy - xy * xy;
+      return { invXX: yy / det, invXY: -xy / det, invYY: xx / det, logDet: Math.log(Math.max(1e-4, det)) };
+    }
+    const s1 = getCov(c1, m1), s2 = getCov(c2, m2);
+    const p1 = Math.log(c1.length / pts.length), p2 = Math.log(c2.length / pts.length);
+    return {
+      predict: (x, y) => {
+        const d1x = x - m1[0], d1y = y - m1[1];
+        const maha1 = d1x * (s1.invXX * d1x + s1.invXY * d1y) + d1y * (s1.invXY * d1x + s1.invYY * d1y);
+        const g1 = -0.5 * maha1 - 0.5 * s1.logDet + p1;
+        const d2x = x - m2[0], d2y = y - m2[1];
+        const maha2 = d2x * (s2.invXX * d2x + s2.invXY * d2y) + d2y * (s2.invXY * d2x + s2.invYY * d2y);
+        const g2 = -0.5 * maha2 - 0.5 * s2.logDet + p2;
+        return g1 - g2;
+      },
+      supportVectors: [],
+      info: `Bayes Quadratic Discriminant (QDA): Unequal covariances Σ₁ ≠ Σ₂. Quadratic boundary (curves/ellipses).`
+    };
+  }
+
+  if (clf === "svm_lin") {
+    let w = [0, 0], b = 0;
+    const lr = 0.01, C = params.C || 1.0;
+    for (let iter = 0; iter < 300; iter++) {
+      for (const p of pts) {
+        const margin = p.label * (w[0] * p.x + w[1] * p.y + b);
+        if (margin < 1) {
+          w[0] = w[0] * (1 - 0.01) + lr * C * p.label * p.x;
+          w[1] = w[1] * (1 - 0.01) + lr * C * p.label * p.y;
+          b = b + lr * C * p.label;
+        } else {
+          w[0] *= (1 - 0.01);
+          w[1] *= (1 - 0.01);
+        }
+      }
+    }
+    const norm = Math.sqrt(w[0] * w[0] + w[1] * w[1]) || 1e-6;
+    const svs = pts.filter(p => p.label * (w[0] * p.x + w[1] * p.y + b) <= 1.05);
+    return {
+      predict: (x, y) => w[0] * x + w[1] * y + b,
+      supportVectors: svs,
+      marginWidth: 2 / norm,
+      info: `Linear SVM (C = ${C.toFixed(1)}): Maximizes margin 2/||w|| = ${(2 / norm).toFixed(2)}. ${svs.length} support vectors on/violating margin.`
+    };
+  }
+
+  if (clf === "svm_rbf") {
+    const gamma = params.gamma || 0.5, C = params.C || 1.0;
+    const N = pts.length;
+    const alpha = new Float32Array(N);
+    const K = [];
+    for (let i = 0; i < N; i++) {
+      K[i] = new Float32Array(N);
+      for (let j = 0; j < N; j++) {
+        const distSq = (pts[i].x - pts[j].x) ** 2 + (pts[i].y - pts[j].y) ** 2;
+        K[i][j] = Math.exp(-gamma * distSq);
+      }
+    }
+    for (let iter = 0; iter < 120; iter++) {
+      for (let i = 0; i < N; i++) {
+        let u = 0;
+        for (let j = 0; j < N; j++) u += alpha[j] * pts[j].label * K[i][j];
+        const error = pts[i].label * u - 1;
+        alpha[i] = Math.max(0, Math.min(C, alpha[i] - 0.02 * error));
+      }
+    }
+    const svIndices = [];
+    for (let i = 0; i < N; i++) if (alpha[i] > 1e-3) svIndices.push(i);
+    const svs = svIndices.map(i => pts[i]);
+    let b = 0;
+    if (svIndices.length) {
+      let bSum = 0;
+      for (const idx of svIndices) {
+        let u = 0;
+        for (let j = 0; j < N; j++) u += alpha[j] * pts[j].label * K[idx][j];
+        bSum += pts[idx].label - u;
+      }
+      b = bSum / svIndices.length;
+    }
+    return {
+      predict: (x, y) => {
+        let score = b;
+        for (const idx of svIndices) {
+          const distSq = (pts[idx].x - x) ** 2 + (pts[idx].y - y) ** 2;
+          score += alpha[idx] * pts[idx].label * Math.exp(-gamma * distSq);
+        }
+        return score;
+      },
+      supportVectors: svs,
+      info: `Kernel RBF SVM (γ = ${gamma.toFixed(2)}, C = ${C.toFixed(1)}): Implicit infinite-dimensional feature map. ${svs.length} support vectors.`
+    };
+  }
+
+  return { predict: () => 0, supportVectors: [], info: "" };
+}
+
+async function viewPlayground() {
+  document.title = "2D Decision Playground – TaskDashboard";
+  if (!playDataset.length) {
+    playDataset = generatePlayDataset("separable");
+  }
+
+  $app.innerHTML = `
+    <div class="page playground-page">
+      <div class="playground-head">
+        <div>
+          <h1>🧪 2D Decision Boundary Playground</h1>
+          <p class="lead">Interactive visual exploration of machine learning classifiers, decision boundaries, margins, and support vectors in real time.</p>
+        </div>
+      </div>
+
+      <div class="playground-layout">
+        <div class="playground-canvas-col">
+          <div class="playground-canvas-card card">
+            <div class="canvas-top-bar">
+              <span id="playInfoBanner" class="canvas-info-banner">Loading classifier…</span>
+              <span class="sp"></span>
+              <span class="canvas-hint muted small">Click canvas to add point · Drag point to move</span>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="playCanvas" width="580" height="460"></canvas>
+            </div>
+            <div class="canvas-legend">
+              <span class="legend-item"><span class="legend-dot c1"></span> Class 1 (+1 Blue)</span>
+              <span class="legend-item"><span class="legend-dot c2"></span> Class 2 (−1 Red)</span>
+              <span class="legend-item"><span class="legend-ring"></span> Support Vector</span>
+              <span class="legend-item"><span class="legend-line"></span> Decision Boundary</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="playground-controls-col">
+          <div class="card playground-panel">
+            <h3>⚙️ Controls &amp; Datasets</h3>
+
+            <div class="ctrl-group">
+              <label class="ctrl-label">Preset Dataset</label>
+              <div class="btn-group-wrap">
+                <button type="button" class="btn quiet small ds-btn" data-ds="separable">Separable</button>
+                <button type="button" class="btn quiet small ds-btn" data-ds="overlapping">Overlapping</button>
+                <button type="button" class="btn quiet small ds-btn" data-ds="concentric">Concentric</button>
+                <button type="button" class="btn quiet small ds-btn" data-ds="xor">XOR Problem</button>
+                <button type="button" class="btn quiet small" id="clearPointsBtn">Clear</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <label class="ctrl-label">Click Tool</label>
+              <div class="btn-group-wrap">
+                <button type="button" class="btn small tool-btn ${playTool === "c1" ? "primary" : "quiet"}" data-tool="c1">+ Class 1 (Blue)</button>
+                <button type="button" class="btn small tool-btn ${playTool === "c2" ? "primary" : "quiet"}" data-tool="c2">+ Class 2 (Red)</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <label class="ctrl-label">Classifier Model</label>
+              <select id="clfSelect" class="input" style="width:100%">
+                <option value="knn" ${playClassifier === "knn" ? "selected" : ""}>k-Nearest Neighbors (k-NN)</option>
+                <option value="lda" ${playClassifier === "lda" ? "selected" : ""}>Bayes Linear Classifier (LDA)</option>
+                <option value="qda" ${playClassifier === "qda" ? "selected" : ""}>Bayes Quadratic Classifier (QDA)</option>
+                <option value="svm_lin" ${playClassifier === "svm_lin" ? "selected" : ""}>Linear SVM (Soft Margin)</option>
+                <option value="svm_rbf" ${playClassifier === "svm_rbf" ? "selected" : ""}>Kernel RBF SVM (Nonlinear)</option>
+              </select>
+            </div>
+
+            <div id="dynamicSliders" class="ctrl-group"></div>
+
+            <div class="metrics-card">
+              <h4>📊 Model Metrics</h4>
+              <div class="metrics-grid">
+                <div class="metric-item">
+                  <span class="metric-val" id="accVal">--%</span>
+                  <span class="metric-lbl">Training Accuracy</span>
+                </div>
+                <div class="metric-item">
+                  <span class="metric-val" id="svVal">--</span>
+                  <span class="metric-lbl">Support Vectors</span>
+                </div>
+                <div class="metric-item">
+                  <span class="metric-val" id="ptsVal">${playDataset.length}</span>
+                  <span class="metric-lbl">Total Points</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const canvas = document.getElementById("playCanvas");
+  const ctx = canvas.getContext("2d");
+
+  function toScreen(x, y) {
+    const w = canvas.width, h = canvas.height;
+    return {
+      px: ((x + 5) / 10) * w,
+      py: h - ((y + 5) / 10) * h
+    };
+  }
+
+  function toMath(px, py) {
+    const w = canvas.width, h = canvas.height;
+    return {
+      x: (px / w) * 10 - 5,
+      y: (1 - py / h) * 10 - 5
+    };
+  }
+
+  function updateDynamicSliders() {
+    const container = document.getElementById("dynamicSliders");
+    if (!container) return;
+    if (playClassifier === "knn") {
+      container.innerHTML = `
+        <label class="ctrl-label">Neighbors k: <b id="kVal">${playParams.k}</b></label>
+        <input type="range" id="kSlider" min="1" max="15" step="2" value="${playParams.k}" style="width:100%">
+      `;
+      container.querySelector("#kSlider").oninput = (e) => {
+        playParams.k = parseInt(e.target.value, 10);
+        document.getElementById("kVal").textContent = playParams.k;
+        redraw();
+      };
+    } else if (playClassifier === "svm_lin") {
+      container.innerHTML = `
+        <label class="ctrl-label">Penalty C: <b id="cVal">${playParams.C.toFixed(1)}</b></label>
+        <input type="range" id="cSlider" min="0.1" max="10" step="0.2" value="${playParams.C}" style="width:100%">
+      `;
+      container.querySelector("#cSlider").oninput = (e) => {
+        playParams.C = parseFloat(e.target.value);
+        document.getElementById("cVal").textContent = playParams.C.toFixed(1);
+        redraw();
+      };
+    } else if (playClassifier === "svm_rbf") {
+      container.innerHTML = `
+        <label class="ctrl-label">Kernel spread γ: <b id="gammaVal">${playParams.gamma.toFixed(2)}</b></label>
+        <input type="range" id="gammaSlider" min="0.05" max="3.0" step="0.05" value="${playParams.gamma}" style="width:100%">
+        <label class="ctrl-label" style="margin-top:6px">Penalty C: <b id="cVal">${playParams.C.toFixed(1)}</b></label>
+        <input type="range" id="cSlider" min="0.1" max="10" step="0.2" value="${playParams.C}" style="width:100%">
+      `;
+      container.querySelector("#gammaSlider").oninput = (e) => {
+        playParams.gamma = parseFloat(e.target.value);
+        document.getElementById("gammaVal").textContent = playParams.gamma.toFixed(2);
+        redraw();
+      };
+      container.querySelector("#cSlider").oninput = (e) => {
+        playParams.C = parseFloat(e.target.value);
+        document.getElementById("cVal").textContent = playParams.C.toFixed(1);
+        redraw();
+      };
+    } else {
+      container.innerHTML = "";
+    }
+  }
+
+  function redraw() {
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const model = trainPlaygroundClassifier(playDataset, playClassifier, playParams);
+    document.getElementById("playInfoBanner").textContent = model.info;
+
+    // 1. Draw decision region heatmap
+    const step = 8;
+    for (let py = 0; py < H; py += step) {
+      for (let px = 0; px < W; px += step) {
+        const { x, y } = toMath(px + step / 2, py + step / 2);
+        const score = model.predict(x, y);
+        if (score > 0) {
+          ctx.fillStyle = "rgba(59, 130, 246, 0.12)";
+        } else if (score < 0) {
+          ctx.fillStyle = "rgba(239, 68, 68, 0.12)";
+        } else {
+          ctx.fillStyle = "transparent";
+        }
+        ctx.fillRect(px, py, step, step);
+      }
+    }
+
+    // 2. Draw subtle axes
+    const origin = toScreen(0, 0);
+    ctx.strokeStyle = "rgba(128, 128, 128, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, origin.py); ctx.lineTo(W, origin.py);
+    ctx.moveTo(origin.px, 0); ctx.lineTo(origin.px, H);
+    ctx.stroke();
+
+    // 3. Draw decision boundary contour
+    ctx.strokeStyle = "var(--ink, #1e293b)";
+    ctx.lineWidth = 2.5;
+    for (let py = 0; py < H; py += 4) {
+      for (let px = 0; px < W; px += 4) {
+        const m1 = toMath(px, py), m2 = toMath(px + 4, py), m3 = toMath(px, py + 4);
+        const s1 = model.predict(m1.x, m1.y);
+        const s2 = model.predict(m2.x, m2.y);
+        const s3 = model.predict(m3.x, m3.y);
+        if ((s1 > 0 && s2 <= 0) || (s1 <= 0 && s2 > 0) || (s1 > 0 && s3 <= 0) || (s1 <= 0 && s3 > 0)) {
+          ctx.fillStyle = "rgba(15, 23, 42, 0.8)";
+          ctx.fillRect(px, py, 3, 3);
+        }
+      }
+    }
+
+    // 4. Draw support vector highlights
+    const svSet = new Set(model.supportVectors || []);
+    for (const p of playDataset) {
+      if (svSet.has(p)) {
+        const { px, py } = toScreen(p.x, p.y);
+        ctx.beginPath();
+        ctx.arc(px, py, 11, 0, 2 * Math.PI);
+        ctx.strokeStyle = "rgba(234, 179, 8, 0.9)";
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+    }
+
+    // 5. Draw data points
+    for (const p of playDataset) {
+      const { px, py } = toScreen(p.x, p.y);
+      ctx.beginPath();
+      ctx.arc(px, py, 6, 0, 2 * Math.PI);
+      ctx.fillStyle = p.label === 1 ? "#2563eb" : "#dc2626";
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    // 6. Calculate accuracy
+    if (playDataset.length) {
+      let correct = 0;
+      for (const p of playDataset) {
+        const pred = model.predict(p.x, p.y);
+        if ((pred >= 0 && p.label === 1) || (pred < 0 && p.label === -1)) correct++;
+      }
+      document.getElementById("accVal").textContent = Math.round((correct / playDataset.length) * 100) + "%";
+      document.getElementById("svVal").textContent = (model.supportVectors || []).length || "--";
+      document.getElementById("ptsVal").textContent = playDataset.length;
+    }
+  }
+
+  updateDynamicSliders();
+  redraw();
+
+  // Mouse canvas interaction
+  canvas.onmousedown = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+    // Check if clicked near an existing point to drag
+    let found = null;
+    for (const p of playDataset) {
+      const { px, py } = toScreen(p.x, p.y);
+      if ((px - cx) ** 2 + (py - cy) ** 2 < 144) {
+        found = p;
+        break;
+      }
+    }
+
+    if (found) {
+      draggedPoint = found;
+    } else {
+      const { x, y } = toMath(cx, cy);
+      const label = playTool === "c1" ? 1 : -1;
+      playDataset.push({ x, y, label });
+      redraw();
+    }
+  };
+
+  canvas.onmousemove = (e) => {
+    if (!draggedPoint) return;
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const { x, y } = toMath(cx, cy);
+    draggedPoint.x = Math.max(-4.8, Math.min(4.8, x));
+    draggedPoint.y = Math.max(-4.8, Math.min(4.8, y));
+    redraw();
+  };
+
+  window.onmouseup = () => { draggedPoint = null; };
+
+  // Context menu on canvas point removes it
+  canvas.oncontextmenu = (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const idx = playDataset.findIndex(p => {
+      const { px, py } = toScreen(p.x, p.y);
+      return (px - cx) ** 2 + (py - cy) ** 2 < 144;
+    });
+    if (idx !== -1) {
+      playDataset.splice(idx, 1);
+      redraw();
+    }
+  };
+
+  // Wire buttons
+  document.querySelectorAll(".ds-btn").forEach(btn => {
+    btn.onclick = () => {
+      playDataset = generatePlayDataset(btn.dataset.ds);
+      redraw();
+    };
+  });
+
+  document.getElementById("clearPointsBtn").onclick = () => {
+    playDataset = [];
+    redraw();
+  };
+
+  document.querySelectorAll(".tool-btn").forEach(btn => {
+    btn.onclick = () => {
+      playTool = btn.dataset.tool;
+      document.querySelectorAll(".tool-btn").forEach(b => {
+        b.classList.toggle("primary", b === btn);
+        b.classList.toggle("quiet", b !== btn);
+      });
+    };
+  });
+
+  document.getElementById("clfSelect").onchange = (e) => {
+    playClassifier = e.target.value;
+    updateDynamicSliders();
+    redraw();
+  };
+}
+
+/* ================================================================
+   3. MOCK EXAM SIMULATOR (#/mock)
+   ================================================================ */
+
+let activeExamSession = null;
+let examTimerInterval = null;
+
+function loadSavedExamSession() {
+  try {
+    const raw = localStorage.getItem(`taskdashboard:mock_exam:${MOD ? MOD.id : "ml1"}`);
+    if (raw) return JSON.parse(raw);
+  } catch (_) {}
+  return null;
+}
+
+function saveActiveExamSession(session) {
+  try {
+    if (!session) {
+      localStorage.removeItem(`taskdashboard:mock_exam:${MOD ? MOD.id : "ml1"}`);
+    } else {
+      localStorage.setItem(`taskdashboard:mock_exam:${MOD ? MOD.id : "ml1"}`, JSON.stringify(session));
+    }
+  } catch (_) {}
+}
+
+async function viewMockExam(rest, q = {}) {
+  document.title = "Mock Exam Simulator – TaskDashboard";
+  const course = await api("course");
+  const allExercises = [];
+  for (const t of course.topics || []) {
+    for (const ex of t.tasks || []) {
+      allExercises.push({
+        topic: t.id,
+        topicTitle: t.title,
+        num: ex.num || ex.label,
+        title: ex.title || ex.label,
+        path: ex.path
+      });
+    }
+  }
+
+  // Load detailed exercise contents for practice items
+  let exerciseDetails = {};
+  try {
+    for (const t of course.topics || []) {
+      const details = await api("exercises", { topic: t.id }).catch(() => null);
+      if (details && details.exercises) {
+        for (const item of details.exercises) {
+          item.topic = t.id;
+          exerciseDetails[`${t.id}:${item.num}`] = item;
+        }
+      }
+    }
+  } catch (_) {}
+
+  // Check if there is an ongoing or completed exam session
+  if (!activeExamSession) {
+    activeExamSession = loadSavedExamSession();
+  }
+
+  // Repair missing solutions on existing saved sessions
+  if (activeExamSession && activeExamSession.questions) {
+    for (const qItem of activeExamSession.questions) {
+      const full = exerciseDetails[`${qItem.topic}:${qItem.num}`] || Object.values(exerciseDetails).find(x => x.num === qItem.num);
+      if (full) {
+        qItem.topic = full.topic || qItem.topic;
+        if (!qItem.solution && full.sections) {
+          qItem.solution = full.sections.filter(s => s.kind !== "hint").map(s => `### ${s.title}\n${s.md}`).join("\n\n");
+          qItem.exam_traps = full.sections.filter(s => s.kind === "extra" || /trap/i.test(s.title)).map(s => s.md);
+        }
+      }
+    }
+  }
+
+  // 1. SETUP VIEW (no active session or user chose to reset)
+  if (!activeExamSession || q.new) {
+    activeExamSession = null;
+    saveActiveExamSession(null);
+    clearInterval(examTimerInterval);
+
+    $app.innerHTML = `
+      <div class="page mock-exam-page">
+        <div class="mock-head card">
+          <div class="mock-hero">
+            <h1>📝 Machine Learning 1 Mock Exam Simulator</h1>
+            <p class="lead">Simulate real university exam conditions. Strict countdown timer, locked hints and solutions, and automated grading with your local AI course tutor upon submission.</p>
+          </div>
+
+          <div class="mock-presets-grid">
+            <div class="preset-card card">
+              <span class="preset-icon" aria-hidden="true">⚡</span>
+              <h3>Mini Quiz</h3>
+              <p class="muted small">Quick active recall check under time pressure.</p>
+              <ul class="preset-details list small">
+                <li><b>3 Questions</b> sampled across topics</li>
+                <li><b>20 Minutes</b> timed countdown</li>
+                <li>Instant AI solution grading</li>
+              </ul>
+              <button type="button" class="btn primary start-preset-btn" data-preset="quiz">Start Mini Quiz (20 min)</button>
+            </div>
+
+            <div class="preset-card card featured">
+              <span class="preset-badge">Recommended</span>
+              <span class="preset-icon" aria-hidden="true">⏱️</span>
+              <h3>Midterm Sprint</h3>
+              <p class="muted small">Balanced evaluation of core derivations and traps.</p>
+              <ul class="preset-details list small">
+                <li><b>5 Questions</b> across major topics</li>
+                <li><b>45 Minutes</b> timed countdown</li>
+                <li>Complete rubric breakdown</li>
+              </ul>
+              <button type="button" class="btn primary start-preset-btn" data-preset="midterm">Start Midterm Sprint (45 min)</button>
+            </div>
+
+            <div class="preset-card card">
+              <span class="preset-icon" aria-hidden="true">🎓</span>
+              <h3>Full Past Exam</h3>
+              <p class="muted small">Comprehensive test replicating real university conditions.</p>
+              <ul class="preset-details list small">
+                <li><b>8 Questions</b> across all topics</li>
+                <li><b>90 Minutes</b> timed countdown</li>
+                <li>Full exam score & analytics</li>
+              </ul>
+              <button type="button" class="btn primary start-preset-btn" data-preset="final">Start Full Exam (90 min)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:20px">
+          <h3>📌 Exam Rules &amp; Best Practices</h3>
+          <ul class="list small" style="line-height:1.7">
+            <li><b>Locked Solutions:</b> Hints and solutions remain strictly locked until you submit or time runs out.</li>
+            <li><b>Offline &amp; Safe:</b> Your answers auto-save to browser storage every second; closing or refreshing the tab will not lose your progress.</li>
+            <li><b>AI Grading:</b> Upon submission, your local AI Tutor evaluates your derivations and points out missed exam traps.</li>
+          </ul>
+        </div>
+      </div>
+    `;
+
+    document.querySelectorAll(".start-preset-btn").forEach(btn => {
+      btn.onclick = () => {
+        const preset = btn.dataset.preset;
+        let count = 5, duration = 45 * 60;
+        if (preset === "quiz") { count = 3; duration = 20 * 60; }
+        else if (preset === "final") { count = 8; duration = 90 * 60; }
+
+        // Sample random exercises from pool
+        const pool = Object.values(exerciseDetails);
+        const shuffled = pool.sort(() => 0.5 - Math.random());
+        const selected = shuffled.slice(0, count);
+
+        activeExamSession = {
+          id: "exam_" + Date.now(),
+          title: preset === "quiz" ? "Mini Quiz" : preset === "final" ? "Full Mock Exam" : "Midterm Sprint",
+          totalSec: duration,
+          remainingSec: duration,
+          startedAt: Date.now(),
+          currentIdx: 0,
+          submitted: false,
+          questions: selected.map(ex => {
+            const sol = (ex.sections || []).filter(s => s.kind !== "hint").map(s => `### ${s.title}\n${s.md}`).join("\n\n");
+            const traps = (ex.sections || []).filter(s => s.kind === "extra" || /trap/i.test(s.title)).map(s => s.md);
+            return {
+              topic: ex.topic || 1,
+              num: ex.num,
+              title: ex.title,
+              task: ex.task,
+              hints: ex.hints || (ex.sections || []).filter(s => s.kind === "hint"),
+              solution: sol,
+              exam_traps: traps
+            };
+          }),
+          answers: {},
+          grades: {}
+        };
+
+        saveActiveExamSession(activeExamSession);
+        location.hash = "#/mock";
+        route();
+      };
+    });
+
+    return;
+  }
+
+  // 2. ACTIVE EXAM VIEW
+  if (!activeExamSession.submitted) {
+    const s = activeExamSession;
+    const curIdx = s.currentIdx || 0;
+    const qItem = s.questions[curIdx];
+
+    function fmtTimer(sec) {
+      const m = Math.floor(sec / 60);
+      const rem = sec % 60;
+      return `${m}:${rem < 10 ? "0" : ""}${rem}`;
+    }
+
+    $app.innerHTML = `
+      <div class="page active-exam-page">
+        <div class="exam-sticky-bar card">
+          <div class="exam-bar-left">
+            <span class="badge ${s.remainingSec < 300 ? "pill-no" : s.remainingSec < 600 ? "pill-warn" : "pill-ok"}" id="examClock">
+              ⏱ ${fmtTimer(s.remainingSec)} remaining
+            </span>
+            <span class="exam-title-chip"><b>${esc(s.title)}</b></span>
+          </div>
+
+          <div class="exam-nav-tabs">
+            ${s.questions.map((q, i) => `
+              <button type="button" class="exam-tab-btn ${i === curIdx ? "active" : ""} ${s.answers[i] ? "answered" : ""}" data-idx="${i}">
+                Q${i + 1} ${s.answers[i] ? "✓" : ""}
+              </button>
+            `).join("")}
+          </div>
+
+          <button type="button" class="btn pill-warn" id="submitExamBtn">Submit Exam →</button>
+        </div>
+
+        <div class="card exam-question-card" style="margin-top:16px">
+          <div class="question-header">
+            <div>
+              <span class="badge b-T${qItem.topic}">Topic ${qItem.topic}</span>
+              <span class="muted small" style="margin-left:8px">Question ${curIdx + 1} of ${s.questions.length} (10 Points)</span>
+            </div>
+            <h2>Exercise ${esc(qItem.num)}: ${esc(qItem.title)}</h2>
+          </div>
+
+          <div class="exam-task-box md">
+            ${renderMarkdown(qItem.task, "")}
+          </div>
+
+          <div class="exam-locked-notice">
+            🔒 <i>Hints and official solutions are locked during mock exams.</i>
+          </div>
+
+          <div class="exam-answer-area">
+            <div class="answer-head">
+              <label for="examAnswerInput"><b>Your Derivation &amp; Answer:</b></label>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn quiet small" id="dictateBtn">🎙️ Voice dictate</button>
+                <span class="muted small" id="ansWordCount">0 words</span>
+              </div>
+            </div>
+            <textarea class="exam-textarea input" id="examAnswerInput" rows="10" placeholder="Type your step-by-step mathematical reasoning, formulas, and conclusions here...">${esc(s.answers[curIdx] || "")}</textarea>
+          </div>
+
+          <div class="exam-footer-nav">
+            <button type="button" class="btn quiet" id="prevQBtn" ${curIdx === 0 ? "disabled" : ""}>← Previous Question</button>
+            <span class="sp"></span>
+            <button type="button" class="btn primary" id="nextQBtn" ${curIdx === s.questions.length - 1 ? "disabled" : ""}>Next Question →</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Wire timer
+    clearInterval(examTimerInterval);
+    examTimerInterval = setInterval(() => {
+      s.remainingSec--;
+      const clockEl = document.getElementById("examClock");
+      if (clockEl) {
+        clockEl.textContent = `⏱ ${fmtTimer(Math.max(0, s.remainingSec))} remaining`;
+        if (s.remainingSec < 300) clockEl.className = "badge pill-no";
+        else if (s.remainingSec < 600) clockEl.className = "badge pill-warn";
+      }
+      saveActiveExamSession(s);
+
+      if (s.remainingSec <= 0) {
+        clearInterval(examTimerInterval);
+        alert("Time is up! Submitting your exam session now.");
+        finishExam();
+      }
+    }, 1000);
+
+    // Auto-save textarea answer
+    const ta = document.getElementById("examAnswerInput");
+    ta?.addEventListener("input", () => {
+      s.answers[curIdx] = ta.value;
+      saveActiveExamSession(s);
+      const wc = (ta.value.trim().match(/\S+/g) || []).length;
+      const countEl = document.getElementById("ansWordCount");
+      if (countEl) countEl.textContent = `${wc} word${wc === 1 ? "" : "s"}`;
+    });
+
+    // Voice dictation
+    const dictBtn = document.getElementById("dictateBtn");
+    if (dictBtn && window.webkitSpeechRecognition) {
+      const rec = new window.webkitSpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = false;
+      let listening = false;
+      dictBtn.onclick = () => {
+        if (!listening) {
+          rec.start();
+          listening = true;
+          dictBtn.textContent = "⏹ Stop recording";
+          dictBtn.classList.add("pill-no");
+        } else {
+          rec.stop();
+          listening = false;
+          dictBtn.textContent = "🎙️ Voice dictate";
+          dictBtn.classList.remove("pill-no");
+        }
+      };
+      rec.onresult = (e) => {
+        const transcript = e.results[e.results.length - 1][0].transcript;
+        ta.value = (ta.value + " " + transcript).trim();
+        ta.dispatchEvent(new Event("input"));
+      };
+    }
+
+    // Question navigation tabs
+    document.querySelectorAll(".exam-tab-btn").forEach(btn => {
+      btn.onclick = () => {
+        s.currentIdx = parseInt(btn.dataset.idx, 10);
+        saveActiveExamSession(s);
+        route();
+      };
+    });
+
+    document.getElementById("prevQBtn").onclick = () => {
+      if (s.currentIdx > 0) { s.currentIdx--; saveActiveExamSession(s); route(); }
+    };
+    document.getElementById("nextQBtn").onclick = () => {
+      if (s.currentIdx < s.questions.length - 1) { s.currentIdx++; saveActiveExamSession(s); route(); }
+    };
+
+    function finishExam() {
+      clearInterval(examTimerInterval);
+      s.submitted = true;
+      s.submittedAt = Date.now();
+      saveActiveExamSession(s);
+      route();
+    }
+
+    document.getElementById("submitExamBtn").onclick = () => {
+      const answeredCount = Object.keys(s.answers).filter(k => s.answers[k]?.trim()).length;
+      if (confirm(`Submit your exam? You have answered ${answeredCount} of ${s.questions.length} questions.`)) {
+        finishExam();
+      }
+    };
+
+    if (window.renderMathInElement) {
+      try { window.renderMathInElement($app); } catch (_) {}
+    }
+    return;
+  }
+
+  // 3. RESULTS & AI GRADING VIEW (Exam submitted)
+  const s = activeExamSession;
+  const timeTakenMin = Math.round((s.totalSec - Math.max(0, s.remainingSec)) / 60);
+
+  $app.innerHTML = `
+    <div class="page exam-results-page">
+      <div class="card exam-results-header">
+        <div class="row">
+          <div>
+            <h1>🎉 Exam Completed: ${esc(s.title)}</h1>
+            <p class="muted">Completed in <b>${timeTakenMin} minutes</b> · ${s.questions.length} Questions Reviewed</p>
+          </div>
+          <span class="sp"></span>
+          <a href="#/mock?new=1" class="btn primary">Start New Mock Exam</a>
+        </div>
+      </div>
+
+      <div class="exam-review-list">
+        ${s.questions.map((q, idx) => {
+          const userAns = s.answers[idx] || "";
+          return `
+            <article class="card exam-review-card" id="qReview_${idx}">
+              <div class="review-head">
+                <span class="badge b-T${q.topic}">Topic ${q.topic}</span>
+                <h3>Question ${idx + 1}: ${esc(q.num)} — ${esc(q.title)}</h3>
+              </div>
+
+              <div class="md exam-review-task">
+                <b>Problem Statement:</b>
+                ${renderMarkdown(q.task, "")}
+              </div>
+
+              <div class="exam-review-student-ans">
+                <b>Your Submitted Answer:</b>
+                <div class="student-ans-text">${userAns ? esc(userAns) : '<i class="muted">(No answer was submitted for this question)</i>'}</div>
+              </div>
+
+              <details class="exam-solution-details" open>
+                <summary><b>📖 Official Step-by-Step Solution &amp; Exam Traps</b></summary>
+                <div class="md" style="margin-top:10px">
+                  ${renderMarkdown(q.solution || "No solution text available.", "")}
+                </div>
+                ${q.exam_traps && q.exam_traps.length ? `
+                  <div class="exam-traps-box" style="margin-top:10px">
+                    <b>⚠️ Common Exam Traps:</b>
+                    <ul>${q.exam_traps.map(t => `<li>${renderMarkdown(t, "")}</li>`).join("")}</ul>
+                  </div>
+                ` : ""}
+              </details>
+
+              <div class="ai-grade-box" id="aiGradeBox_${idx}">
+                <div class="row">
+                  <button type="button" class="btn quiet ai-grade-btn" data-idx="${idx}">🤖 Grade with Local AI Tutor</button>
+                  <span class="sp"></span>
+                  <div class="self-score-wrap">
+                    <label>Score: </label>
+                    <input type="number" min="0" max="10" class="score-input" value="${s.grades[idx] || 0}" data-idx="${idx}"> / 10
+                  </div>
+                </div>
+                <div class="ai-grade-result md" id="aiGradeResult_${idx}" style="display:none"></div>
+              </div>
+            </article>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+
+  // Wire AI Grading per question
+  document.querySelectorAll(".ai-grade-btn").forEach(btn => {
+    btn.onclick = async () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      const q = s.questions[idx];
+      const userAns = s.answers[idx] || "";
+      const resultEl = document.getElementById(`aiGradeResult_${idx}`);
+      if (!resultEl) return;
+
+      btn.disabled = true;
+      btn.textContent = "⏳ Grading with local AI…";
+      resultEl.style.display = "block";
+      resultEl.innerHTML = "<div class='loading'>Evaluating derivation against official marking rubric…</div>";
+
+      try {
+        const res = await fetch("api/assistant/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-TaskDashboard": "1" },
+          body: JSON.stringify({
+            messages: [{
+              role: "user",
+              content: `You are an expert exam grader for university Machine Learning 1. Evaluate the student's answer for Exercise ${q.num}: "${q.title}".\n\nTask:\n${q.task}\n\nOfficial Solution:\n${q.solution}\n\nStudent Answer:\n${userAns || "(No answer provided)"}\n\nPlease output:\n1. **Estimated Score:** X / 10 points\n2. **What was correct:** key steps accurately justified\n3. **What was missed / errors:** mistakes, missing steps, or notation slips\n4. **Exam Advice:** how to score full 10/10 marks on this question.`
+            }],
+            model: "qwen2.5:7b"
+          })
+        });
+
+        if (!res.ok) throw new Error("Could not reach local model");
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "", accumulated = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop();
+          for (const part of parts) {
+            for (const line of part.split("\n")) {
+              if (line.startsWith("data: ")) {
+                const raw = line.slice(6).trim();
+                if (raw === "[DONE]") break;
+                try {
+                  const j = JSON.parse(raw);
+                  if (j.delta) {
+                    accumulated += j.delta;
+                    resultEl.innerHTML = renderMarkdown(accumulated, "");
+                  }
+                } catch (_) {}
+              }
+            }
+          }
+        }
+        btn.textContent = "✓ Graded";
+      } catch (err) {
+        resultEl.innerHTML = `<p class="no">Grading error: ${esc(err.message)}</p>`;
+        btn.textContent = "Retry Grading";
+        btn.disabled = false;
+      }
+    };
+  });
+
+  // Wire score inputs
+  document.querySelectorAll(".score-input").forEach(inp => {
+    inp.onchange = () => {
+      const idx = parseInt(inp.dataset.idx, 10);
+      s.grades[idx] = parseInt(inp.value, 10) || 0;
+      saveActiveExamSession(s);
+    };
+  });
+
+  if (window.renderMathInElement) {
+    try { window.renderMathInElement($app); } catch (_) {}
+  }
+}
+
 
 initLayoutResizers();
 init();
