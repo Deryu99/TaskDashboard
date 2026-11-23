@@ -815,8 +815,8 @@ const TYPES = {
     search: "Search docs…",
   },
   course: {
-    nav: [["", "Study plan"], ["practice", "Practice"], ["mock", "Mock Exam"], ["formulas", "Formulas"], ["playground", "Playground"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"]],
-    views: () => ({ "": viewCourse, practice: viewPractice, mock: viewMockExam, formulas: viewFormulas, playground: viewPlayground, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
+    nav: [["", "Study plan"], ["practice", "Practice"], ["mock", "Mock Exam"], ["flashcards", "Flashcards"], ["formulas", "Formulas"], ["playground", "Playground"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"]],
+    views: () => ({ "": viewCourse, practice: viewPractice, mock: viewMockExam, flashcards: viewFlashcards, mistakes: viewMistakes, formulas: viewFormulas, playground: viewPlayground, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
     search: "Search notes…",
   },
 };
@@ -2130,10 +2130,12 @@ const TYPE_LABEL = { sheet: "From an exercise sheet", exam: "From an old exam", 
 const pdfHref = (path, page) => `#/materials/${path}${page ? "?page=" + enc(page) : ""}`;
 const missing = (x) => (x && !x.exists ? ' <span class="badge pill-warn" title="This file was not found">missing</span>' : "");
 
-/* Solved exercises and spaced repetition progress, synced via progress.json and cached in localStorage. */
+/* Solved exercises, spaced repetition, flashcard reviews, and Fehlerheft mistakes. */
 let PROGRESS = {
   solved: new Set(),
-  reviews: {}
+  reviews: {},
+  flashcards: {},
+  mistakes: {}
 };
 
 const progressKey = () => `taskdashboard:${MOD?.id || "default"}:progress`;
@@ -2146,6 +2148,8 @@ function initProgressFromCache() {
       const data = JSON.parse(raw);
       PROGRESS.solved = new Set(data.solved || []);
       PROGRESS.reviews = data.reviews || {};
+      PROGRESS.flashcards = data.flashcards || {};
+      PROGRESS.mistakes = data.mistakes || {};
     } else {
       const legacy = localStorage.getItem(solvedKey());
       if (legacy) PROGRESS.solved = new Set(JSON.parse(legacy) || []);
@@ -2161,6 +2165,8 @@ async function fetchAndSyncProgress() {
     if (data && Array.isArray(data.solved)) {
       const serverSolved = new Set(data.solved);
       const serverReviews = data.reviews || {};
+      const serverFlashcards = data.flashcards || {};
+      const serverMistakes = data.mistakes || {};
       let changed = false;
 
       PROGRESS.solved.forEach(k => {
@@ -2179,15 +2185,37 @@ async function fetchAndSyncProgress() {
         }
       });
 
+      Object.keys(PROGRESS.flashcards).forEach(k => {
+        const localCard = PROGRESS.flashcards[k];
+        const serverCard = serverFlashcards[k];
+        if (!serverCard || (localCard.last_reviewed && localCard.last_reviewed > (serverCard.last_reviewed || ""))) {
+          serverFlashcards[k] = localCard;
+          changed = true;
+        }
+      });
+
+      Object.keys(PROGRESS.mistakes).forEach(k => {
+        const localM = PROGRESS.mistakes[k];
+        const serverM = serverMistakes[k];
+        if (!serverM || (localM.updated_at && localM.updated_at > (serverM.updated_at || ""))) {
+          serverMistakes[k] = localM;
+          changed = true;
+        }
+      });
+
       PROGRESS.solved = serverSolved;
       PROGRESS.reviews = serverReviews;
+      PROGRESS.flashcards = serverFlashcards;
+      PROGRESS.mistakes = serverMistakes;
       saveProgressToLocal();
 
       if (changed) {
         await postProgressToServer({
           action: "sync",
           solved: [...PROGRESS.solved],
-          reviews: PROGRESS.reviews
+          reviews: PROGRESS.reviews,
+          flashcards: PROGRESS.flashcards,
+          mistakes: PROGRESS.mistakes
         });
       }
     }
@@ -2198,10 +2226,67 @@ function saveProgressToLocal() {
   try {
     localStorage.setItem(progressKey(), JSON.stringify({
       solved: [...PROGRESS.solved],
-      reviews: PROGRESS.reviews
+      reviews: PROGRESS.reviews,
+      flashcards: PROGRESS.flashcards,
+      mistakes: PROGRESS.mistakes
     }));
     localStorage.setItem(solvedKey(), JSON.stringify([...PROGRESS.solved]));
   } catch (e) {}
+}
+
+function saveFlashcardReview(cardId, rating) {
+  const prev = PROGRESS.flashcards[cardId] || { repetitions: 0, interval_days: 1 };
+  let reps = prev.repetitions || 0;
+  let interval = 1;
+  if (rating === 1) { // Again
+    reps = 0;
+    interval = 1;
+  } else if (rating === 2) { // Hard
+    reps = 1;
+    interval = 1;
+  } else if (rating === 3) { // Good
+    reps += 1;
+    interval = reps === 1 ? 1 : reps === 2 ? 3 : Math.round((prev.interval_days || 2) * 2.2);
+  } else if (rating === 4) { // Easy
+    reps += 1;
+    interval = reps === 1 ? 4 : Math.round((prev.interval_days || 3) * 3);
+  }
+  const d = new Date();
+  d.setDate(d.getDate() + interval);
+  const dueDate = d.toISOString().slice(0, 10);
+  PROGRESS.flashcards[cardId] = {
+    repetitions: reps,
+    interval_days: interval,
+    due_date: dueDate,
+    rating,
+    last_reviewed: new Date().toISOString()
+  };
+  saveProgressToLocal();
+  postProgressToServer({ action: "flashcard", flashcards: PROGRESS.flashcards });
+}
+
+function recordMistake(exKey, { topic = "", title = "", reason = "Stumbling block in practice", reflection = "", resolved = false } = {}) {
+  const existing = PROGRESS.mistakes[exKey] || {};
+  PROGRESS.mistakes[exKey] = {
+    key: exKey,
+    topic: topic || existing.topic || (exKey.split(":")[0] || ""),
+    title: title || existing.title || "",
+    reason: reason || existing.reason || "Stumbling block in practice",
+    reflection: reflection !== undefined ? reflection : (existing.reflection || ""),
+    resolved: resolved !== undefined ? resolved : (existing.resolved || false),
+    logged_at: existing.logged_at || new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  };
+  saveProgressToLocal();
+  postProgressToServer({ action: "mistake", mistakes: PROGRESS.mistakes });
+}
+
+function removeMistake(exKey) {
+  if (PROGRESS.mistakes[exKey]) {
+    delete PROGRESS.mistakes[exKey];
+    saveProgressToLocal();
+    postProgressToServer({ action: "mistake", mistakes: { [exKey]: null } });
+  }
 }
 
 async function postProgressToServer(payload) {
@@ -2277,11 +2362,15 @@ async function saveReviewRating(key, level) {
   const review = calculateNextReview(key, level);
   PROGRESS.solved.add(key);
   PROGRESS.reviews[key] = review;
+  if (level === "hard") {
+    recordMistake(key, { topic: key.split(":")[0], reason: "Rated Hard in Practice review" });
+  }
   saveProgressToLocal();
   await postProgressToServer({
     action: "review",
     solved: [key],
-    reviews: { [key]: review }
+    reviews: { [key]: review },
+    mistakes: PROGRESS.mistakes
   });
   return review;
 }
@@ -2427,6 +2516,20 @@ async function viewCourse(_, q = {}) {
           <span class="muted small">Timed exam conditions with AI tutor grading</span>
         </div>
       </a>
+      <a href="#/flashcards" class="tool-banner-card card">
+        <span class="tool-banner-icon" aria-hidden="true">⚡</span>
+        <div>
+          <b>Flashcard Drills</b>
+          <span class="muted small">Rapid active recall &amp; exam trap checks</span>
+        </div>
+      </a>
+      <a href="#/mistakes" class="tool-banner-card card">
+        <span class="tool-banner-icon" aria-hidden="true">📓</span>
+        <div>
+          <b>Fehlerheft (Mistakes)</b>
+          <span class="muted small">Stumble tracker &amp; reflection notes</span>
+        </div>
+      </a>
       <a href="#/formulas" class="tool-banner-card card">
         <span class="tool-banner-icon" aria-hidden="true">📐</span>
         <div>
@@ -2438,7 +2541,7 @@ async function viewCourse(_, q = {}) {
         <span class="tool-banner-icon" aria-hidden="true">🧪</span>
         <div>
           <b>2D Visual Playground</b>
-          <span class="muted small">Interactive classifiers &amp; decision boundaries</span>
+          <span class="muted small">Interactive classifiers, PCA &amp; Bias-Variance</span>
         </div>
       </a>
     </div>
@@ -2937,7 +3040,9 @@ Please evaluate my reasoning:
       else if (after.length) primary = `<button class="btn primary" id="stuckBtn">I'm still stuck</button>`;
       if (after.length) primary += `<button class="btn quiet" id="answerBtn" title="Shows the solution so you can compare it with your answer">Check my answer (s)</button>`;
     }
-    document.getElementById("actions").innerHTML = `${primary}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task (Ctrl+J)">✦ Ask AI Tutor</button><span class="pager">
+    const isMistake = Boolean(PROGRESS.mistakes[key]);
+    const mistakeBtn = `<button type="button" class="btn quiet ${isMistake ? "is-flagged" : ""}" id="toggleMistakeBtn" title="${isMistake ? "Remove from Fehlerheft (Mistake Log)" : "Flag as a stumbling block in your Fehlerheft"}">${isMistake ? "🚩 In Fehlerheft" : "⚐ Flag Fehlerheft"}</button>`;
+    document.getElementById("actions").innerHTML = `${primary}${mistakeBtn}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task (Ctrl+J)">✦ Ask AI Tutor</button><span class="pager">
       ${prev ? `<a class="btn" href="${go(prev)}" aria-label="Previous exercise, ${esc(prev.num)}">Previous (k)</a>` : ""}
       ${nxt ? `<a class="btn" href="${go(nxt)}" aria-label="Next exercise, ${esc(nxt.num)}">Next (j)</a>` : ""}</span>`;
 
@@ -2949,6 +3054,14 @@ Please evaluate my reasoning:
       if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }
     };
     const on = (id, fn) => document.getElementById(id)?.addEventListener("click", fn);
+    on("toggleMistakeBtn", () => {
+      if (PROGRESS.mistakes[key]) {
+        removeMistake(key);
+      } else {
+        recordMistake(key, { topic: topic.id, title: ex.title, reason: "Flagged during practice" });
+      }
+      draw();
+    });
     on("askAssistantBtn", () => openAssistant("assistant"));
     on("hintBtn", () => {
       shown += 1;
@@ -4668,21 +4781,807 @@ function trainPlaygroundClassifier(pts, clf, params) {
   return { predict: () => 0, supportVectors: [], info: "" };
 }
 
-async function viewPlayground() {
-  document.title = "2D Decision Playground – TaskDashboard";
-  if (!playDataset.length) {
-    playDataset = generatePlayDataset("separable");
+/* Test full JS code syntax */
+function computePCA2D(points) {
+  const n = points.length;
+  if (n < 2) return null;
+  let mx = 0, my = 0;
+  for (const p of points) { mx += p.x; my += p.y; }
+  mx /= n; my /= n;
+
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of points) {
+    const dx = p.x - mx;
+    const dy = p.y - my;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
   }
+  sxx /= (n - 1);
+  syy /= (n - 1);
+  sxy /= (n - 1);
+
+  const tr = sxx + syy;
+  const det = sxx * syy - sxy * sxy;
+  const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det));
+  const l1 = (tr + disc) / 2;
+  const l2 = Math.max(0, (tr - disc) / 2);
+
+  let u1x = 1, u1y = 0;
+  if (Math.abs(sxy) > 1e-7) {
+    u1x = l1 - syy;
+    u1y = sxy;
+    const norm = Math.hypot(u1x, u1y) || 1;
+    u1x /= norm;
+    u1y /= norm;
+  } else if (syy > sxx) {
+    u1x = 0;
+    u1y = 1;
+  }
+  const u2x = -u1y;
+  const u2y = u1x;
+
+  const totalVar = Math.max(1e-12, tr);
+  const varExplained = (l1 / totalVar) * 100;
+
+  return {
+    mean: { x: mx, y: my },
+    cov: { sxx, syy, sxy },
+    l1, l2,
+    u1: { x: u1x, y: u1y },
+    u2: { x: u2x, y: u2y },
+    totalVar,
+    varExplained
+  };
+}
+
+function solveLinearSystem(A, b) {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let i = 0; i < n; i++) {
+    let maxRow = i;
+    for (let k = i + 1; k < n; k++) {
+      if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) maxRow = k;
+    }
+    const tmp = M[i]; M[i] = M[maxRow]; M[maxRow] = tmp;
+    const diag = M[i][i] || 1e-12;
+    for (let j = i; j <= n; j++) M[i][j] /= diag;
+    for (let k = 0; k < n; k++) {
+      if (k === i) continue;
+      const c = M[k][i];
+      for (let j = i; j <= n; j++) M[k][j] -= c * M[i][j];
+    }
+  }
+  return M.map(row => row[n]);
+}
+
+function gaussianNoise(mean = 0, std = 1) {
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return mean + std * Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+}
+
+function fitPolynomial(xArr, yArr, d, lambda = 0.001) {
+  const n = xArr.length;
+  const p = d + 1;
+  const XtX = Array.from({ length: p }, () => Array(p).fill(0));
+  const Xty = Array(p).fill(0);
+  for (let i = 0; i < n; i++) {
+    const xi = xArr[i];
+    const yi = yArr[i];
+    const pows = [1];
+    for (let j = 1; j <= 2 * d; j++) pows.push(pows[j - 1] * xi);
+    for (let r = 0; r < p; r++) {
+      for (let c = 0; c < p; c++) {
+        XtX[r][c] += pows[r + c];
+      }
+      Xty[r] += yi * pows[r];
+    }
+  }
+  for (let r = 1; r < p; r++) XtX[r][r] += lambda;
+  return solveLinearSystem(XtX, Xty);
+}
+
+function mountPcaPlayground(mountEl) {
+  let points = [
+    { x: -3.2, y: -2.4 }, { x: -2.5, y: -1.7 }, { x: -1.8, y: -1.1 },
+    { x: -1.0, y: -0.6 }, { x: -0.5, y: -0.2 }, { x: 0.2, y: 0.1 },
+    { x: 0.8, y: 0.5 }, { x: 1.4, y: 1.2 }, { x: 2.1, y: 1.6 },
+    { x: 2.8, y: 2.1 }, { x: 3.5, y: 2.6 },
+    // Some noisy spread
+    { x: -1.2, y: -0.2 }, { x: 1.1, y: 0.2 }, { x: -2.0, y: -2.3 },
+    { x: 0.0, y: 0.4 }, { x: 1.8, y: 2.0 }, { x: -0.4, y: -0.8 }
+  ];
+  let showProj = true;
+  let showEllipses = true;
+
+  mountEl.innerHTML = `
+    <div class="playground-layout">
+      <div class="playground-canvas-col">
+        <div class="playground-canvas-card card">
+          <div class="canvas-top-bar">
+            <span id="pcaInfoBanner" class="canvas-info-banner">PCA &amp; Covariance: Click to add point, drag to move</span>
+            <span class="sp"></span>
+            <span class="canvas-hint muted small">Right-click / Alt+click point to delete</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="pcaCanvas" width="580" height="460"></canvas>
+          </div>
+          <div class="canvas-legend">
+            <span class="legend-item"><span class="legend-dot" style="background:#0284c7"></span> Data Point</span>
+            <span class="legend-item"><span class="legend-line" style="background:#dc2626;height:3px"></span> 1st PC u₁ (Max Variance)</span>
+            <span class="legend-item"><span class="legend-line" style="background:#7c3aed;height:2px"></span> 2nd PC u₂ (Orthogonal)</span>
+            <span class="legend-item"><span class="legend-ring" style="border-color:#b45309;border-style:dashed"></span> Covariance Ellipse (1σ / 2σ)</span>
+          </div>
+        </div>
+      </div>
+      <div class="playground-controls-col">
+        <div class="card playground-panel">
+          <div class="panel-section">
+            <div class="panel-section-title">Presets &amp; Clusters</div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn small" id="pcaPresetDiag">Diagonal</button>
+              <button type="button" class="btn small" id="pcaPresetCircle">Spherical</button>
+              <button type="button" class="btn small" id="pcaPresetLine">Tight Line</button>
+              <button type="button" class="btn small" id="pcaPresetNeg">Negative</button>
+              <button type="button" class="btn small quiet" id="pcaClearBtn">Clear</button>
+            </div>
+          </div>
+          <div class="panel-section">
+            <div class="panel-section-title">Visual Overlays</div>
+            <label class="control-row checkbox-row">
+              <input type="checkbox" id="pcaShowProj" ${showProj ? "checked" : ""}>
+              <span>Show 1D Orthogonal Projections onto u₁</span>
+            </label>
+            <label class="control-row checkbox-row">
+              <input type="checkbox" id="pcaShowEllipses" ${showEllipses ? "checked" : ""}>
+              <span>Show Mahalanobis Covariance Ellipses</span>
+            </label>
+          </div>
+          <div class="panel-section" id="pcaMetricsBox">
+            <div class="panel-section-title">Live Eigendecomposition</div>
+            <div id="pcaMetricsContent">Calculating…</div>
+          </div>
+          <div class="playground-explainer-card">
+            <h4>💡 Geometric Meaning</h4>
+            <div class="small muted md" style="margin:0">
+              ${renderMarkdown("The first principal component $\\mathbf{u}_1$ is the line that simultaneously **maximizes the variance** of projected points and **minimizes the sum of squared orthogonal distances** (reconstruction error $\\lambda_2$).", "")}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const canvas = mountEl.querySelector("#pcaCanvas");
+  const ctx = canvas.getContext("2d");
+  const metricsEl = mountEl.querySelector("#pcaMetricsContent");
+
+  const W = canvas.width, H = canvas.height;
+  const toScreen = (x, y) => ({
+    sx: W / 2 + (x * 46),
+    sy: H / 2 - (y * 46)
+  });
+  const toCartesian = (sx, sy) => ({
+    x: (sx - W / 2) / 46,
+    y: (H / 2 - sy) / 46
+  });
+
+  let draggedPoint = null;
+
+  function draw() {
+    const banner = mountEl.querySelector("#biasVarBanner");
+    if (banner) banner.textContent = `Bias-Variance: Degree ${degree}, λ = ${lambda.toFixed(4)}`;
+    ctx.clearRect(0, 0, W, H);
+
+    // Background grid
+    ctx.strokeStyle = "rgba(128, 128, 128, 0.15)";
+    ctx.lineWidth = 1;
+    for (let x = -6; x <= 6; x++) {
+      const p1 = toScreen(x, -5), p2 = toScreen(x, 5);
+      ctx.beginPath(); ctx.moveTo(p1.sx, 0); ctx.lineTo(p1.sx, H); ctx.stroke();
+    }
+    for (let y = -5; y <= 5; y++) {
+      const p1 = toScreen(-6, y), p2 = toScreen(6, y);
+      ctx.beginPath(); ctx.moveTo(0, p1.sy); ctx.lineTo(W, p1.sy); ctx.stroke();
+    }
+
+    // Axes
+    const orig = toScreen(0, 0);
+    ctx.strokeStyle = "rgba(128, 128, 128, 0.4)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, orig.sy); ctx.lineTo(W, orig.sy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(orig.sx, 0); ctx.lineTo(orig.sx, H); ctx.stroke();
+
+    const res = computePCA2D(points);
+    if (!res) {
+      metricsEl.innerHTML = `<p class="muted">Add ≥ 2 points to compute covariance and PCA.</p>`;
+      return;
+    }
+
+    const { mean, cov, l1, l2, u1, u2, totalVar, varExplained } = res;
+    const mScr = toScreen(mean.x, mean.y);
+
+    // Ellipses
+    if (showEllipses) {
+      const angle = Math.atan2(u1.y, u1.x);
+      // 1 sigma
+      ctx.save();
+      ctx.translate(mScr.sx, mScr.sy);
+      ctx.rotate(-angle);
+      ctx.strokeStyle = "rgba(180, 83, 9, 0.6)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, Math.max(2, Math.sqrt(l1) * 46), Math.max(2, Math.sqrt(l2) * 46), 0, 0, 2 * Math.PI);
+      ctx.stroke();
+      // 2 sigma
+      ctx.strokeStyle = "rgba(180, 83, 9, 0.35)";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, Math.max(4, 2 * Math.sqrt(l1) * 46), Math.max(4, 2 * Math.sqrt(l2) * 46), 0, 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 1D Orthogonal Projections
+    if (showProj) {
+      ctx.strokeStyle = "rgba(2, 132, 199, 0.35)";
+      ctx.setLineDash([2, 2]);
+      ctx.lineWidth = 1;
+      points.forEach(p => {
+        const dx = p.x - mean.x, dy = p.y - mean.y;
+        const c = dx * u1.x + dy * u1.y;
+        const projX = mean.x + c * u1.x;
+        const projY = mean.y + c * u1.y;
+        const ps = toScreen(p.x, p.y);
+        const projs = toScreen(projX, projY);
+        ctx.beginPath(); ctx.moveTo(ps.sx, ps.sy); ctx.lineTo(projs.sx, projs.sy); ctx.stroke();
+        // Project mark
+        ctx.fillStyle = "rgba(220, 38, 38, 0.7)";
+        ctx.beginPath(); ctx.arc(projs.sx, projs.sy, 2.5, 0, 2 * Math.PI); ctx.fill();
+      });
+      ctx.setLineDash([]);
+    }
+
+    // Draw PC axes lines through mean
+    const extent = 12;
+    ctx.setLineDash([]);
+    // u1 line
+    ctx.strokeStyle = "rgba(220, 38, 38, 0.25)";
+    ctx.lineWidth = 1.5;
+    const u1A = toScreen(mean.x - extent * u1.x, mean.y - extent * u1.y);
+    const u1B = toScreen(mean.x + extent * u1.x, mean.y + extent * u1.y);
+    ctx.beginPath(); ctx.moveTo(u1A.sx, u1A.sy); ctx.lineTo(u1B.sx, u1B.sy); ctx.stroke();
+
+    // u2 line
+    ctx.strokeStyle = "rgba(124, 58, 237, 0.2)";
+    const u2A = toScreen(mean.x - extent * u2.x, mean.y - extent * u2.y);
+    const u2B = toScreen(mean.x + extent * u2.x, mean.y + extent * u2.y);
+    ctx.beginPath(); ctx.moveTo(u2A.sx, u2A.sy); ctx.lineTo(u2B.sx, u2B.sy); ctx.stroke();
+
+    // Bold PC Vectors scaled by 2*sqrt(lambda)
+    const len1 = 2 * Math.sqrt(l1);
+    const len2 = 2 * Math.sqrt(l2);
+    const v1Head = toScreen(mean.x + len1 * u1.x, mean.y + len1 * u1.y);
+    const v2Head = toScreen(mean.x + len2 * u2.x, mean.y + len2 * u2.y);
+
+    // Draw u1 arrow
+    ctx.strokeStyle = "#dc2626";
+    ctx.fillStyle = "#dc2626";
+    ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.moveTo(mScr.sx, mScr.sy); ctx.lineTo(v1Head.sx, v1Head.sy); ctx.stroke();
+    ctx.beginPath(); ctx.arc(v1Head.sx, v1Head.sy, 4.5, 0, 2 * Math.PI); ctx.fill();
+
+    // Draw u2 arrow
+    ctx.strokeStyle = "#7c3aed";
+    ctx.fillStyle = "#7c3aed";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(mScr.sx, mScr.sy); ctx.lineTo(v2Head.sx, v2Head.sy); ctx.stroke();
+    ctx.beginPath(); ctx.arc(v2Head.sx, v2Head.sy, 4, 0, 2 * Math.PI); ctx.fill();
+
+    // Mean centroid marker
+    ctx.fillStyle = "#f59e0b";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(mScr.sx, mScr.sy, 6, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+
+    // Draw data points
+    points.forEach(p => {
+      const ps = toScreen(p.x, p.y);
+      ctx.fillStyle = "#0284c7";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(ps.sx, ps.sy, 5, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    });
+
+    // Update metrics UI
+    metricsEl.innerHTML = `
+      <div class="pca-stats-grid">
+        <div class="pca-stat-card">
+          <div class="stat-hdr">Eigenvalue λ₁ (Variance on u₁)</div>
+          <div class="stat-val red">${l1.toFixed(3)}</div>
+          <div class="stat-sub">Vector u₁: (${u1.x.toFixed(2)}, ${u1.y.toFixed(2)})</div>
+        </div>
+        <div class="pca-stat-card">
+          <div class="stat-hdr">Eigenvalue λ₂ (Residual Variance)</div>
+          <div class="stat-val purple">${l2.toFixed(3)}</div>
+          <div class="stat-sub">Vector u₂: (${u2.x.toFixed(2)}, ${u2.y.toFixed(2)})</div>
+        </div>
+      </div>
+      <div class="pca-variance-bar-wrap">
+        <div class="pca-var-labels">
+          <span>Explained Variance Ratio:</span>
+          <b>${varExplained.toFixed(1)}%</b>
+        </div>
+        <div class="pca-var-track">
+          <div class="pca-var-fill" style="width:${varExplained}%"></div>
+        </div>
+      </div>
+      <div class="pca-cov-matrix-box">
+        <span class="matrix-lbl">Sample Covariance Matrix S:</span>
+        <div class="matrix-grid">
+          <span>${cov.sxx.toFixed(3)}</span> <span>${cov.sxy.toFixed(3)}</span>
+          <span>${cov.sxy.toFixed(3)}</span> <span>${cov.syy.toFixed(3)}</span>
+        </div>
+        <div class="matrix-foot muted small">
+          Tr(S) = ${(cov.sxx + cov.syy).toFixed(3)} · λ₁ + λ₂ = ${(l1 + l2).toFixed(3)}
+        </div>
+      </div>
+    `;
+  }
+
+  // Pointer interactions
+  canvas.onmousedown = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const cart = toCartesian(cx, cy);
+
+    // Right-click or Alt-click to delete
+    if (e.button === 2 || e.altKey) {
+      e.preventDefault();
+      const nearIdx = points.findIndex(p => Math.hypot(p.x - cart.x, p.y - cart.y) < 0.35);
+      if (nearIdx !== -1) {
+        points.splice(nearIdx, 1);
+        draw();
+      }
+      return;
+    }
+
+    // Check hit on existing point
+    const hit = points.find(p => Math.hypot(p.x - cart.x, p.y - cart.y) < 0.35);
+    if (hit) {
+      draggedPoint = hit;
+    } else {
+      const newPt = { x: Math.round(cart.x * 10) / 10, y: Math.round(cart.y * 10) / 10 };
+      points.push(newPt);
+      draggedPoint = newPt;
+      draw();
+    }
+  };
+
+  canvas.onmousemove = (e) => {
+    if (!draggedPoint) return;
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const cart = toCartesian(cx, cy);
+    draggedPoint.x = Math.max(-5.5, Math.min(5.5, cart.x));
+    draggedPoint.y = Math.max(-4.5, Math.min(4.5, cart.y));
+    draw();
+  };
+
+  window.addEventListener("mouseup", () => { draggedPoint = null; });
+  canvas.oncontextmenu = (e) => e.preventDefault();
+
+  // Control wire-up
+  mountEl.querySelector("#pcaShowProj").onchange = (e) => { showProj = e.target.checked; draw(); };
+  mountEl.querySelector("#pcaShowEllipses").onchange = (e) => { showEllipses = e.target.checked; draw(); };
+
+  mountEl.querySelector("#pcaPresetDiag").onclick = () => {
+    points = [];
+    for (let i = 0; i < 20; i++) {
+      const t = (Math.random() - 0.5) * 6;
+      points.push({ x: t + (Math.random() - 0.5) * 0.8, y: 0.75 * t + (Math.random() - 0.5) * 0.8 });
+    }
+    draw();
+  };
+  mountEl.querySelector("#pcaPresetCircle").onclick = () => {
+    points = [];
+    for (let i = 0; i < 25; i++) {
+      const r = Math.sqrt(Math.random()) * 2.5;
+      const th = Math.random() * 2 * Math.PI;
+      points.push({ x: r * Math.cos(th), y: r * Math.sin(th) });
+    }
+    draw();
+  };
+  mountEl.querySelector("#pcaPresetLine").onclick = () => {
+    points = [];
+    for (let i = 0; i < 18; i++) {
+      const t = (Math.random() - 0.5) * 7;
+      points.push({ x: t + (Math.random() - 0.5) * 0.15, y: -0.5 * t + (Math.random() - 0.5) * 0.15 });
+    }
+    draw();
+  };
+  mountEl.querySelector("#pcaPresetNeg").onclick = () => {
+    points = [];
+    for (let i = 0; i < 20; i++) {
+      const t = (Math.random() - 0.5) * 6;
+      points.push({ x: t + (Math.random() - 0.5) * 0.8, y: -0.9 * t + (Math.random() - 0.5) * 0.8 });
+    }
+    draw();
+  };
+  mountEl.querySelector("#pcaClearBtn").onclick = () => {
+    points = [];
+    draw();
+  };
+
+  draw();
+}
+
+function mountBiasVarPlayground(mountEl) {
+  let degree = 3;
+  let lambda = 0.0001;
+  let N = 15;
+  let sigma = 0.20;
+
+  function genData() {
+    const xArr = [];
+    for (let i = 0; i < N; i++) xArr.push(Math.random());
+    xArr.sort((a, b) => a - b);
+    const yArr = xArr.map(x => Math.sin(2 * Math.PI * x) + gaussianNoise(0, sigma));
+    return { xArr, yArr };
+  }
+
+  let currentData = genData();
+
+  mountEl.innerHTML = `
+    <div class="playground-layout">
+      <div class="playground-canvas-col">
+        <div class="playground-canvas-card card">
+          <div class="canvas-top-bar">
+            <span id="biasVarBanner" class="canvas-info-banner">Bias-Variance: Degree ${degree}, λ = ${lambda}</span>
+            <span class="sp"></span>
+            <button type="button" class="btn small primary" id="biasVarResampleBtn">🎲 New Sample Draw</button>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="biasVarCanvas" width="580" height="460"></canvas>
+          </div>
+          <div class="canvas-legend">
+            <span class="legend-item"><span class="legend-line" style="background:#16a34a;border-style:dashed;height:2px"></span> True f(x) = sin(2πx)</span>
+            <span class="legend-item"><span class="legend-dot" style="background:#18212f"></span> Samples (N=${N})</span>
+            <span class="legend-item"><span class="legend-line" style="background:#0284c7;height:3px"></span> Fitted f̂(x)</span>
+            <span class="legend-item"><span class="legend-line" style="background:#ea580c;height:2px"></span> Mean Ensemble f̄(x)</span>
+            <span class="legend-item"><span class="legend-line" style="background:rgba(128,128,128,0.3);height:1px"></span> Ensemble Fluctuation</span>
+          </div>
+        </div>
+      </div>
+      <div class="playground-controls-col">
+        <div class="card playground-panel">
+          <div class="panel-section">
+            <div class="panel-section-title">Model Capacity &amp; Regularization</div>
+            <div class="control-row">
+              <span class="lbl">Polynomial Degree d:</span>
+              <span class="val" id="bvDegVal">d = ${degree}</span>
+            </div>
+            <input type="range" id="bvDegSlider" min="1" max="10" step="1" value="${degree}" style="width:100%">
+            <div class="row" style="gap:4px;margin-top:6px">
+              <button type="button" class="btn small ${degree === 1 ? 'primary' : ''}" data-deg="1">d=1 (Linear)</button>
+              <button type="button" class="btn small ${degree === 3 ? 'primary' : ''}" data-deg="3">d=3 (Cubic)</button>
+              <button type="button" class="btn small ${degree === 5 ? 'primary' : ''}" data-deg="5">d=5</button>
+              <button type="button" class="btn small ${degree === 9 ? 'primary' : ''}" data-deg="9">d=9 (High Var)</button>
+            </div>
+          </div>
+          <div class="panel-section">
+            <div class="control-row">
+              <span class="lbl">Ridge Penalty λ:</span>
+              <span class="val" id="bvLamVal">λ = ${lambda}</span>
+            </div>
+            <input type="range" id="bvLamSlider" min="-4" max="0" step="0.5" value="-4" style="width:100%">
+            <div class="muted small" style="display:flex;justify-content:space-between">
+              <span>0 (None)</span><span>10⁻³</span><span>1.0 (Heavy)</span>
+            </div>
+          </div>
+          <div class="panel-section">
+            <div class="control-row">
+              <span class="lbl">Sample Size N:</span>
+              <span class="val" id="bvNVal">N = ${N}</span>
+            </div>
+            <input type="range" id="bvNSlider" min="8" max="35" step="1" value="${N}" style="width:100%">
+          </div>
+          <div class="panel-section" id="biasVarMetricsBox">
+            <div class="panel-section-title">Decomposition Error Analysis</div>
+            <div id="biasVarMetricsContent">Simulating ensemble…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const canvas = mountEl.querySelector("#biasVarCanvas");
+  const ctx = canvas.getContext("2d");
+  const metricsEl = mountEl.querySelector("#biasVarMetricsContent");
+
+  const W = canvas.width, H = canvas.height;
+  const toScr = (x, y) => ({
+    sx: 45 + x * (W - 80),
+    sy: H / 2 - (y * (H / 3))
+  });
+
+  function updatePresetButtons() {
+    mountEl.querySelectorAll("[data-deg]").forEach(b => {
+      const isMatch = parseInt(b.dataset.deg, 10) === degree;
+      b.classList.toggle("primary", isMatch);
+      b.classList.toggle("quiet", !isMatch);
+    });
+  }
+
+  function draw() {
+    const banner = mountEl.querySelector("#biasVarBanner");
+    if (banner) {
+      const lamStr = lambda <= 0.0001 ? "0.0001" : lambda.toFixed(4);
+      banner.textContent = `Bias-Variance: Degree ${degree}, λ = ${lamStr}`;
+    }
+    updatePresetButtons();
+    ctx.clearRect(0, 0, W, H);
+
+    // Draw coordinate axes
+    ctx.strokeStyle = "rgba(128, 128, 128, 0.25)";
+    ctx.lineWidth = 1;
+    const y0 = H / 2;
+    ctx.beginPath(); ctx.moveTo(35, y0); ctx.lineTo(W - 25, y0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(45, 20); ctx.lineTo(45, H - 20); ctx.stroke();
+
+    // Dense grid for test evaluation
+    const K = 60, M = 20;
+    const xTest = Array.from({ length: K }, (_, i) => i / (K - 1));
+    const yTrue = xTest.map(x => Math.sin(2 * Math.PI * x));
+
+    // True curve (green dashed)
+    ctx.strokeStyle = "#16a34a";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    xTest.forEach((x, i) => {
+      const p = toScr(x, yTrue[i]);
+      if (i === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Ensemble simulation across M datasets
+    const ensemblePreds = [];
+    for (let m = 0; m < M; m++) {
+      const xs = Array.from({ length: N }, () => Math.random());
+      const ys = xs.map(x => Math.sin(2 * Math.PI * x) + gaussianNoise(0, sigma));
+      const w = fitPolynomial(xs, ys, degree, lambda);
+      const preds = xTest.map(x => {
+        let val = 0, p = 1;
+        for (let j = 0; j <= degree; j++) { val += w[j] * p; p *= x; }
+        return Math.max(-2.5, Math.min(2.5, val));
+      });
+      ensemblePreds.push(preds);
+
+      // Draw faint ensemble curves
+      ctx.strokeStyle = "rgba(100, 116, 139, 0.16)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      xTest.forEach((x, i) => {
+        const pt = toScr(x, preds[i]);
+        if (i === 0) ctx.moveTo(pt.sx, pt.sy); else ctx.lineTo(pt.sx, pt.sy);
+      });
+      ctx.stroke();
+    }
+
+    // Mean ensemble curve f̄(x)
+    const meanPred = xTest.map((_, ki) => {
+      let s = 0;
+      for (let m = 0; m < M; m++) s += ensemblePreds[m][ki];
+      return s / M;
+    });
+
+    ctx.strokeStyle = "#ea580c";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    xTest.forEach((x, i) => {
+      const pt = toScr(x, meanPred[i]);
+      if (i === 0) ctx.moveTo(pt.sx, pt.sy); else ctx.lineTo(pt.sx, pt.sy);
+    });
+    ctx.stroke();
+
+    // Fit on current visible sample
+    const currW = fitPolynomial(currentData.xArr, currentData.yArr, degree, lambda);
+    const currPreds = xTest.map(x => {
+      let val = 0, p = 1;
+      for (let j = 0; j <= degree; j++) { val += currW[j] * p; p *= x; }
+      return Math.max(-2.5, Math.min(2.5, val));
+    });
+
+    ctx.strokeStyle = "#0284c7";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    xTest.forEach((x, i) => {
+      const pt = toScr(x, currPreds[i]);
+      if (i === 0) ctx.moveTo(pt.sx, pt.sy); else ctx.lineTo(pt.sx, pt.sy);
+    });
+    ctx.stroke();
+
+    // Draw training data points
+    currentData.xArr.forEach((x, i) => {
+      const y = currentData.yArr[i];
+      const pt = toScr(x, y);
+      ctx.fillStyle = "#18212f";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(pt.sx, pt.sy, 5, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    });
+
+    // Compute empirical bias^2, variance, and noise
+    let biasSq = 0, variance = 0;
+    for (let ki = 0; ki < K; ki++) {
+      biasSq += (meanPred[ki] - yTrue[ki]) ** 2;
+      let varK = 0;
+      for (let m = 0; m < M; m++) varK += (ensemblePreds[m][ki] - meanPred[ki]) ** 2;
+      variance += varK / M;
+    }
+    biasSq /= K; variance /= K;
+    const noise = sigma * sigma;
+    const totalMse = biasSq + variance + noise;
+
+    let diagnosisClass = "eval-success";
+    let diagnosisMsg = "Optimal Tradeoff: Balanced capacity, low bias and variance.";
+    if (biasSq > 0.10) {
+      diagnosisClass = "eval-error";
+      diagnosisMsg = "⚠️ Underfitting (High Bias): Model degree is too rigid to capture sinusoidal oscillation.";
+    } else if (variance > 0.08 || (degree >= 7 && lambda < 0.001)) {
+      diagnosisClass = "eval-error";
+      diagnosisMsg = "⚠️ Overfitting (High Variance): Model oscillates wildly between samples; fit fluctuates heavily across trials.";
+    }
+
+    const bPct = Math.min(100, (biasSq / totalMse) * 100);
+    const vPct = Math.min(100, (variance / totalMse) * 100);
+    const nPct = Math.max(0, 100 - bPct - vPct);
+
+    metricsEl.innerHTML = `
+      <div class="mc-eval-banner ${diagnosisClass}" style="margin:0 0 12px;font-size:0.85rem">
+        ${diagnosisMsg}
+      </div>
+      <div class="bv-stacked-bar-wrap">
+        <div class="bv-stacked-track">
+          <div class="bv-fill bias" style="width:${bPct}%" title="Bias²: ${(biasSq).toFixed(4)}"></div>
+          <div class="bv-fill var" style="width:${vPct}%" title="Variance: ${(variance).toFixed(4)}"></div>
+          <div class="bv-fill noise" style="width:${nPct}%" title="Noise: ${(noise).toFixed(4)}"></div>
+        </div>
+      </div>
+      <div class="bv-metrics-grid">
+        <div class="bv-metric-item">
+          <span class="bv-dot bias"></span>
+          <span class="bv-name">Bias²:</span>
+          <b>${biasSq.toFixed(4)}</b>
+        </div>
+        <div class="bv-metric-item">
+          <span class="bv-dot var"></span>
+          <span class="bv-name">Variance:</span>
+          <b>${variance.toFixed(4)}</b>
+        </div>
+        <div class="bv-metric-item">
+          <span class="bv-dot noise"></span>
+          <span class="bv-name">Noise σ²:</span>
+          <b>${noise.toFixed(4)}</b>
+        </div>
+        <div class="bv-metric-item total">
+          <span>Expected MSE:</span>
+          <b>${totalMse.toFixed(4)}</b>
+        </div>
+      </div>
+    `;
+  }
+
+  // Event wire up
+  mountEl.querySelector("#biasVarResampleBtn").onclick = () => {
+    currentData = genData();
+    draw();
+  };
+
+  const degSlider = mountEl.querySelector("#bvDegSlider");
+  const degVal = mountEl.querySelector("#bvDegVal");
+  degSlider.oninput = (e) => {
+    degree = parseInt(e.target.value, 10);
+    degVal.textContent = `d = ${degree}`;
+    draw();
+  };
+
+  mountEl.querySelectorAll("[data-deg]").forEach(b => {
+    b.onclick = () => {
+      degree = parseInt(b.dataset.deg, 10);
+      degSlider.value = degree;
+      degVal.textContent = `d = ${degree}`;
+      draw();
+    };
+  });
+
+  const lamSlider = mountEl.querySelector("#bvLamSlider");
+  const lamVal = mountEl.querySelector("#bvLamVal");
+  lamSlider.oninput = (e) => {
+    const val = parseFloat(e.target.value);
+    if (val <= -4) lambda = 0.0001;
+    else lambda = Math.pow(10, val);
+    lamVal.textContent = `λ = ${lambda.toFixed(4)}`;
+    draw();
+  };
+
+  const nSlider = mountEl.querySelector("#bvNSlider");
+  const nVal = mountEl.querySelector("#bvNVal");
+  nSlider.oninput = (e) => {
+    N = parseInt(e.target.value, 10);
+    nVal.textContent = `N = ${N}`;
+    currentData = genData();
+    draw();
+  };
+
+  draw();
+}
+
+
+async function viewPlayground() {
+  document.title = "Visual ML Playground – TaskDashboard";
+  const activeTabKey = "taskdashboard:playground_active_tab";
+  let activeTab = localStorage.getItem(activeTabKey) || "clf";
 
   $app.innerHTML = `
     <div class="page playground-page">
       <div class="playground-head">
         <div>
-          <h1>🧪 2D Decision Boundary Playground</h1>
-          <p class="lead">Interactive visual exploration of machine learning classifiers, decision boundaries, margins, and support vectors in real time.</p>
+          <h1>🧪 Interactive ML Visual Playground</h1>
+          <p class="lead">Hands-on visual intuition: Decision Boundaries, 2D PCA &amp; Covariance Ellipses, and the Bias-Variance Trade-off in real time.</p>
         </div>
       </div>
 
+      <div class="playground-nav-tabs" role="tablist">
+        <button type="button" class="playground-nav-btn ${activeTab === "clf" ? "on" : ""}" data-tab="clf">🎯 1. Decision Boundaries</button>
+        <button type="button" class="playground-nav-btn ${activeTab === "pca" ? "on" : ""}" data-tab="pca">🌀 2. 2D PCA &amp; Covariance</button>
+        <button type="button" class="playground-nav-btn ${activeTab === "biasvar" ? "on" : ""}" data-tab="biasvar">📈 3. Bias-Variance &amp; Overfitting</button>
+      </div>
+
+      <div id="playgroundMount"></div>
+    </div>
+  `;
+
+  function renderTab() {
+    const mountEl = document.getElementById("playgroundMount");
+    if (!mountEl) return;
+    $app.querySelectorAll(".playground-nav-btn").forEach(btn => {
+      btn.classList.toggle("on", btn.dataset.tab === activeTab);
+    });
+    if (activeTab === "pca") {
+      mountPcaPlayground(mountEl);
+    } else if (activeTab === "biasvar") {
+      mountBiasVarPlayground(mountEl);
+    } else {
+      mountClassifierPlayground(mountEl);
+    }
+  }
+
+  $app.querySelectorAll(".playground-nav-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeTab = btn.dataset.tab;
+      localStorage.setItem(activeTabKey, activeTab);
+      renderTab();
+    });
+  });
+
+  renderTab();
+}
+
+
+
+function mountClassifierPlayground(mountEl) {
+  if (!playDataset.length) {
+    playDataset = generatePlayDataset("separable");
+  }
+
+  mountEl.innerHTML = `
       <div class="playground-layout">
         <div class="playground-canvas-col">
           <div class="playground-canvas-card card">
@@ -4759,7 +5658,6 @@ async function viewPlayground() {
           </div>
         </div>
       </div>
-    </div>
   `;
 
   const canvas = document.getElementById("playCanvas");
@@ -5000,6 +5898,8 @@ async function viewPlayground() {
     redraw();
   };
 }
+
+
 
 /* ================================================================
    3. MOCK EXAM SIMULATOR (#/mock)
@@ -5492,6 +6392,705 @@ async function viewMockExam(rest, q = {}) {
   if (window.renderMathInElement) {
     try { window.renderMathInElement($app); } catch (_) {}
   }
+}
+
+
+/* ================================================================
+   4. RAPID-FIRE FLASHCARDS (#/flashcards)
+   ================================================================ */
+
+let activeFlashcardDeck = [];
+let currentCardIndex = 0;
+let cardFlipped = false;
+let flashcardFilterTopic = "all";
+let flashcardFilterTag = "all";
+
+async function buildCourseFlashcards() {
+  const cards = [];
+  const c = await api("course");
+
+  // Core curated theorem & concept cards
+  const coreCurated = [
+    {
+      id: "core_bayes_rule",
+      topic: "1",
+      topic_title: "Probability & Bayes Decision Theory",
+      tag: "Theorems & Properties",
+      front: "What is the **Bayes Decision Rule** under 0-1 loss, and why is it optimal?",
+      back: "**Decision Rule:** Choose class $\\omega_i$ that maximizes posterior probability:  \n$$i^* = \\arg\\max_i P(\\omega_i \\mid \\mathbf{x}) = \\arg\\max_i p(\\mathbf{x} \\mid \\omega_i) P(\\omega_i)$$\n\n**Optimality:** Minimizes the total probability of error $P(\\text{error}) = 1 - P(\\text{correct})$. The evidence $p(\\mathbf{x}) = \\sum_j p(\\mathbf{x} \\mid \\omega_j)P(\\omega_j)$ is identical across all classes and can be dropped."
+    },
+    {
+      id: "core_asymmetric_loss",
+      topic: "1",
+      topic_title: "Probability & Bayes Decision Theory",
+      tag: "Theorems & Properties",
+      front: "For binary classification with loss matrix $\\lambda_{ij}$ (cost of choosing action $\\alpha_i$ when true class is $\\omega_j$), what is the optimal **likelihood ratio threshold** $\\theta^*$?",
+      back: "Decide Class $\\omega_1$ when:  \n$$\\frac{p(\\mathbf{x} \\mid \\omega_1)}{p(\\mathbf{x} \\mid \\omega_2)} > \\frac{\\lambda_{12} - \\lambda_{22}}{\\lambda_{21} - \\lambda_{11}} \\cdot \\frac{P(\\omega_2)}{P(\\omega_1)}$$\n\nIf correct classifications incur zero loss ($\\lambda_{11} = \\lambda_{22} = 0$), the threshold simplifies to:  \n$$\\theta^* = \\frac{\\lambda_{12}}{\\lambda_{21}} \\cdot \\frac{P(\\omega_2)}{P(\\omega_1)}$$"
+    },
+    {
+      id: "core_mle_variance_bias",
+      topic: "2",
+      topic_title: "Parameter Estimation: MLE & MAP",
+      tag: "Theorems & Properties",
+      front: "Is the Maximum Likelihood Estimator (MLE) for Gaussian variance $\\hat{\\sigma}^2_{\\text{ML}} = \\frac{1}{N}\\sum_{i=1}^N (x_i - \\bar{x})^2$ unbiased? What is its expectation?",
+      back: "**No, it is biased downward.**  \n$$\\mathbb{E}[\\hat{\\sigma}^2_{\\text{ML}}] = \\frac{N-1}{N}\\sigma^2$$\n\nBecause the sample mean $\\bar{x}$ minimizes the sum of squared deviations from the observed sample, it underestimates the spread around the true unknown $\\mu$.  \n**Unbiased estimator (Bessel's correction):**  \n$$s^2 = \\frac{1}{N-1}\\sum_{i=1}^N (x_i - \\bar{x})^2 = \\frac{N}{N-1}\\hat{\\sigma}^2_{\\text{ML}}$$"
+    },
+    {
+      id: "core_map_conjugate",
+      topic: "2",
+      topic_title: "Parameter Estimation: MLE & MAP",
+      tag: "Theorems & Properties",
+      front: "What is a **conjugate prior**, and how does MAP estimation relate to sample size $N$?",
+      back: "A prior $p(\\boldsymbol{\\theta})$ is conjugate to a likelihood $p(X \\mid \\boldsymbol{\\theta})$ if the posterior $p(\\boldsymbol{\\theta} \\mid X) \\propto p(X \\mid \\boldsymbol{\\theta})p(\\boldsymbol{\\theta})$ belongs to the **same probability distribution family** as the prior.  \n\n**Asymptotics:** As $N \\to \\infty$, the likelihood term dominates the log-posterior $\\mathcal{O}(N)$ vs $\\mathcal{O}(1)$, so the MAP estimator converges to the MLE:  \n$$\\lim_{N \\to \\infty} \\hat{\\boldsymbol{\\theta}}_{\\text{MAP}} = \\hat{\\boldsymbol{\\theta}}_{\\text{ML}}$$"
+    },
+    {
+      id: "core_pca_trace",
+      topic: "3",
+      topic_title: "Principal Component Analysis",
+      tag: "Theorems & Properties",
+      front: "State the **Trace Invariance Property** in PCA and explain its physical meaning.",
+      back: "For any sample covariance matrix $S \\in \\mathbb{R}^{D \\times D}$ with eigenvalues $\\lambda_1 \\ge \\lambda_2 \\ge \\dots \\ge \\lambda_D \\ge 0$:  \n$$\\operatorname{Tr}(S) = \\sum_{i=1}^D s_{ii} = \\sum_{i=1}^D \\lambda_i$$\n\n**Meaning:** Total sample variance is conserved under orthogonal basis rotation. PCA does not create or destroy variance; it merely redistributes total variance into uncorrelated orthogonal directions."
+    },
+    {
+      id: "core_dual_pca",
+      topic: "3",
+      topic_title: "Principal Component Analysis",
+      tag: "Theorems & Properties",
+      front: "When feature dimension $D \\gg N$ (e.g. images with $D=10^6$ and $N=100$), how does **Dual PCA (the snapshot trick)** compute eigenvectors efficiently?",
+      back: "Instead of diagonalizing the huge $D \\times D$ matrix $X^T X$, we diagonalize the compact $N \\times N$ Gram matrix $K = X X^T$:  \n$$X X^T \\mathbf{u} = \\lambda \\mathbf{u}$$\n\nMultiplying from the left by $X^T$:  \n$$(X^T X)(X^T \\mathbf{u}) = \\lambda (X^T \\mathbf{u})$$\n\nTherefore, $\\mathbf{v} = \\frac{1}{\\sqrt{N\\lambda}} X^T \\mathbf{u}$ is the exact normalized eigenvector of the covariance matrix with non-zero eigenvalue $\\lambda$!"
+    },
+    {
+      id: "core_fisher_lda",
+      topic: "4",
+      topic_title: "Linear Classifiers: Fisher LDA & SVM",
+      tag: "Theorems & Properties",
+      front: "What is the **Fisher Linear Discriminant (LDA)** criterion $J(\\mathbf{w})$, and what is the optimal projection vector $\\mathbf{w}^*$?",
+      back: "**Fisher Criterion:** Maximizes between-class scatter relative to within-class scatter:  \n$$J(\\mathbf{w}) = \\frac{\\mathbf{w}^T S_B \\mathbf{w}}{\\mathbf{w}^T S_W \\mathbf{w}}$$\nwhere $S_B = (\\mathbf{m}_1 - \\mathbf{m}_2)(\\mathbf{m}_1 - \\mathbf{m}_2)^T$ and $S_W = S_1 + S_2$.  \n\n**Optimal Direction:**  \n$$\\mathbf{w}^* \\propto S_W^{-1}(\\mathbf{m}_1 - \\mathbf{m}_2)$$"
+    },
+    {
+      id: "core_svm_margin",
+      topic: "4",
+      topic_title: "Linear Classifiers: Fisher LDA & SVM",
+      tag: "Theorems & Properties",
+      front: "In hard-margin SVM, why is minimizing $\\frac{1}{2}\\|\\mathbf{w}\\|^2$ equivalent to maximizing the geometric margin?",
+      back: "The geometric distance from the hyperplane $\\mathbf{w}^T \\mathbf{x} + b = 0$ to the canonical boundary points $\\mathbf{w}^T \\mathbf{x} + b = \\pm 1$ is:  \n$$\\gamma = \\frac{1}{\\|\\mathbf{w}\\|}$$\n\nThe total margin gutter width between positive and negative support vectors is $\\frac{2}{\\|\\mathbf{w}\\|}$. Maximizing $\\frac{1}{\\|\\mathbf{w}\\|}$ is mathematically equivalent to minimizing $\\frac{1}{2}\\|\\mathbf{w}\\|^2$, which is a convex quadratic program."
+    },
+    {
+      id: "core_kmeans_convergence",
+      topic: "5",
+      topic_title: "Clustering & Expectation-Maximization",
+      tag: "Theorems & Properties",
+      front: "Why is the K-means algorithm guaranteed to converge in a finite number of iterations?",
+      back: "1. **Monotonic Decrease:** K-means is block coordinate descent on the distortion objective $J = \\sum_{i=1}^N \\sum_{k=1}^K r_{ik}\\|\\mathbf{x}_i - \\boldsymbol{\\mu}_k\\|^2$. Both the assignment step and centroid step cannot increase $J$.  \n2. **Finite State Space:** There are at most $K^N$ distinct cluster assignments. Since $J$ strictly decreases whenever assignments change, no assignment state can ever be revisited.  \n3. **Local Minimum:** It terminates in finite steps at a local minimum (not guaranteed global minimum)."
+    },
+    {
+      id: "core_gmm_em_steps",
+      topic: "5",
+      topic_title: "Clustering & Expectation-Maximization",
+      tag: "Theorems & Properties",
+      front: "In Gaussian Mixture Models, state the **E-step** responsibility formula $\\gamma_{ik}$ and the **M-step** update for mean $\\boldsymbol{\\mu}_k$.",
+      back: "**E-step (Posterior Responsibility):**  \n$$\\gamma_{ik} = P(z_i = k \\mid \\mathbf{x}_i) = \\frac{\\pi_k \\mathcal{N}(\\mathbf{x}_i \\mid \\boldsymbol{\\mu}_k, \\Sigma_k)}{\\sum_{j=1}^K \\pi_j \\mathcal{N}(\\mathbf{x}_i \\mid \\boldsymbol{\\mu}_j, \\Sigma_j)}$$\n\n**M-step (Updated Centroid):**  \n$$\\boldsymbol{\\mu}_k^{(t+1)} = \\frac{1}{N_k} \\sum_{i=1}^N \\gamma_{ik} \\mathbf{x}_i, \\quad \\text{where } N_k = \\sum_{i=1}^N \\gamma_{ik}$$"
+    },
+    {
+      id: "core_ridge_vs_lasso",
+      topic: "6",
+      topic_title: "Regression & Regularization",
+      tag: "Theorems & Properties",
+      front: "Compare the shrinkage behavior of **Ridge ($L_2$)** vs **Lasso ($L_1$)** regression under an orthonormal design matrix $X^T X = I$.",
+      back: "**Ridge ($L_2$ Penalty):** Uniform linear proportional shrinkage:  \n$$\\hat{w}_j^{\\text{Ridge}} = \\frac{1}{1 + \\lambda} \\hat{w}_j^{\\text{OLS}}$$\nNever sets coefficients to exact zero unless $\\hat{w}_j^{\\text{OLS}} = 0$.  \n\n**Lasso ($L_1$ Penalty):** Soft-thresholding operator:  \n$$\\hat{w}_j^{\\text{Lasso}} = \\operatorname{sign}(\\hat{w}_j^{\\text{OLS}})\\max(0, |\\hat{w}_j^{\\text{OLS}}| - \\frac{\\lambda}{2})$$\nSets small coefficients to **exact zero**, producing sparse feature selection."
+    },
+    {
+      id: "core_bias_variance",
+      topic: "6",
+      topic_title: "Regression & Regularization",
+      tag: "Theorems & Properties",
+      front: "State the **Bias-Variance Decomposition** of expected test squared error for a regression estimator $\\hat{f}(\\mathbf{x})$.",
+      back: "For true relationship $y = f(\\mathbf{x}) + \\epsilon$ with $\\mathbb{E}[\\epsilon] = 0, \\operatorname{Var}(\\epsilon) = \\sigma^2$:  \n$$\\mathbb{E}[(y - \\hat{f}(\\mathbf{x}))^2] = \\underbrace{(\\mathbb{E}[\\hat{f}(\\mathbf{x})] - f(\\mathbf{x}))^2}_{\\text{Bias}^2} + \\underbrace{\\mathbb{E}[(\\hat{f}(\\mathbf{x}) - \\mathbb{E}[\\hat{f}(\\mathbf{x})])^2]}_{\\text{Variance}} + \\underbrace{\\sigma^2}_{\\text{Irreducible Noise}}$$"
+    }
+  ];
+
+  cards.push(...coreCurated);
+
+  // Extract from all exercises: Exam traps
+  for (const topic of c.topics) {
+    try {
+      const data = await api("exercises", { topic: topic.id });
+      const exList = data.exercises || [];
+      for (const ex of exList) {
+        const trapSec = (ex.sections || []).find(s => s.kind === "extra" || (s.title && s.title.toLowerCase().includes("trap")));
+        if (trapSec && trapSec.md && trapSec.md.trim().length > 10) {
+          cards.push({
+            id: `trap_${topic.id}_${ex.num}`,
+            topic: String(topic.id),
+            topic_title: topic.title,
+            tag: "Exam Traps",
+            ex_num: ex.num,
+            front: `**⚠️ Exam Trap Check (${topic.id}.${ex.num}):**  \nIn *${ex.title}*, what critical mistake or mathematical pitfall do students commonly make?`,
+            back: `**Exam Trap Warning:**  \n${trapSec.md}\n\n[→ Go to Practice Exercise ${ex.num}](#/practice/${enc(topic.id)}/${enc(ex.num)})`
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  return cards;
+}
+
+
+async function viewFlashcards(rest, q = {}) {
+  document.title = "Flashcards & Rapid Recall – TaskDashboard";
+  $app.innerHTML = `<div class="page"><div class="loading">Generating flashcards from course materials and exam traps…</div></div>`;
+
+  await fetchAndSyncProgress();
+  const c = await api("course");
+  const allCards = await buildCourseFlashcards();
+
+  let activeTopic = q.t || flashcardFilterTopic || "all";
+  let activeTag = q.tag || flashcardFilterTag || "all";
+  let isFlipped = false;
+
+  function filterCards() {
+    return allCards.filter(card => {
+      if (activeTopic !== "all" && card.topic !== activeTopic) return false;
+      if (activeTag === "traps" && card.tag !== "Exam Traps") return false;
+      if (activeTag === "theorems" && card.tag !== "Theorems & Properties") return false;
+      if (activeTag === "due") {
+        const rev = PROGRESS.flashcards[card.id];
+        if (!rev || !rev.due_date) return true; // new card is due
+        return rev.due_date <= getLocalDateStr();
+      }
+      if (activeTag === "mastered") {
+        const rev = PROGRESS.flashcards[card.id];
+        return rev && (rev.rating === 4 || rev.repetitions >= 3);
+      }
+      return true;
+    });
+  }
+
+  let deck = filterCards();
+  let idx = 0;
+
+  function render() {
+    deck = filterCards();
+    if (idx >= deck.length) idx = Math.max(0, deck.length - 1);
+    const card = deck[idx];
+    const total = deck.length;
+    const rev = card ? PROGRESS.flashcards[card.id] : null;
+
+    const topicPills = [
+      `<button type="button" class="fc-pill ${activeTopic === "all" ? "on" : ""}" data-topic="all">All Topics (${allCards.length})</button>`,
+      ...c.topics.map(t => {
+        const cnt = allCards.filter(cd => cd.topic === String(t.id)).length;
+        return `<button type="button" class="fc-pill ${activeTopic === String(t.id) ? "on" : ""}" data-topic="${esc(t.id)}">T${esc(t.id)}: ${esc(t.title.split(":")[0])} (${cnt})</button>`;
+      })
+    ].join("");
+
+    const tagPills = [
+      `<button type="button" class="fc-pill small ${activeTag === "all" ? "on" : ""}" data-tag="all">All Decks</button>`,
+      `<button type="button" class="fc-pill small ${activeTag === "traps" ? "on" : ""}" data-tag="traps">⚠️ Exam Traps Only</button>`,
+      `<button type="button" class="fc-pill small ${activeTag === "theorems" ? "on" : ""}" data-tag="theorems">📐 Theorems &amp; Properties</button>`,
+      `<button type="button" class="fc-pill small ${activeTag === "due" ? "on" : ""}" data-tag="due">⏰ Due Today</button>`,
+      `<button type="button" class="fc-pill small ${activeTag === "mastered" ? "on" : ""}" data-tag="mastered">✅ Mastered</button>`
+    ].join("");
+
+    if (!card) {
+      $app.innerHTML = `
+        <div class="page flashcards-page">
+          <div class="flashcards-head">
+            <div>
+              <h1>⚡ Rapid-Fire Flashcards &amp; Concept Recall</h1>
+              <p class="lead">Anki-style active recall for theorems, properties, and exam traps. Tap card or press <kbd>Space</kbd> to flip.</p>
+            </div>
+          </div>
+          <div class="fc-filters-wrap">
+            <div class="fc-pills-row">${topicPills}</div>
+            <div class="fc-pills-row">${tagPills}</div>
+          </div>
+          <div class="card empty-state-card" style="text-align:center;padding:48px 20px;margin-top:24px">
+            <span style="font-size:3rem">🎉</span>
+            <h3>No flashcards match this filter</h3>
+            <p class="muted">All cards in this category have been reviewed or filter criteria matched 0 cards.</p>
+            <button type="button" class="btn primary" id="resetFcFilterBtn">Reset Filters to All</button>
+          </div>
+        </div>
+      `;
+      document.getElementById("resetFcFilterBtn")?.addEventListener("click", () => {
+        activeTopic = "all";
+        activeTag = "all";
+        render();
+      });
+      wireFilters();
+      return;
+    }
+
+    const reviewStatusBadge = rev
+      ? `<span class="badge ${rev.rating === 4 ? "pill-accent" : rev.rating === 1 ? "pill-warn" : "pill-norm"}">Reps: ${rev.repetitions || 1} • Due: ${formatDueRelative(rev.due_date)}</span>`
+      : `<span class="badge pill-norm">New Card</span>`;
+
+    $app.innerHTML = `
+      <div class="page flashcards-page">
+        <div class="flashcards-head">
+          <div>
+            <h1>⚡ Rapid-Fire Flashcards &amp; Concept Recall</h1>
+            <p class="lead">Anki-style active recall for theorems, properties, and exam traps. Tap card or press <kbd>Space</kbd> to flip.</p>
+          </div>
+          <div class="flashcards-top-actions">
+            <button type="button" class="btn quiet" id="shuffleDeckBtn" title="Shuffle current deck">🔀 Shuffle</button>
+            <a href="#/mistakes" class="btn quiet" title="Go to Fehlerheft (Mistakes)">📓 Fehlerheft</a>
+          </div>
+        </div>
+
+        <div class="fc-filters-wrap">
+          <div class="fc-pills-row" role="tablist" aria-label="Topic Filter">${topicPills}</div>
+          <div class="fc-pills-row" role="tablist" aria-label="Category Filter">${tagPills}</div>
+        </div>
+
+        <div class="fc-progress-wrap">
+          <div class="fc-progress-info">
+            <span class="fc-count-label">Card <b>${idx + 1}</b> of <b>${total}</b></span>
+            <span class="sp"></span>
+            ${reviewStatusBadge}
+          </div>
+          <div class="fc-progress-bar">
+            <div class="fc-progress-fill" style="width:${((idx + 1) / total) * 100}%"></div>
+          </div>
+        </div>
+
+        <div class="flashcard-stage">
+          <div class="flashcard ${isFlipped ? "is-flipped" : ""}" id="activeCard" tabindex="0" role="button" aria-label="Flashcard. Press Space to flip.">
+            <!-- Front Face -->
+            <div class="flashcard-face flashcard-front">
+              <div class="fc-face-head">
+                <span class="badge pill-accent">Topic ${esc(card.topic)}</span>
+                <span class="badge ${card.tag === "Exam Traps" ? "pill-warn" : "pill-norm"}">${esc(card.tag)}</span>
+                <span class="sp"></span>
+                <span class="fc-hint-text muted small">Click or press Space to flip ↺</span>
+              </div>
+              <div class="fc-face-body md">
+                ${renderMarkdown(card.front, "")}
+              </div>
+              <div class="fc-face-foot">
+                <button type="button" class="btn primary flip-trigger-btn">Flip to Reveal Answer (Space)</button>
+              </div>
+            </div>
+
+            <!-- Back Face -->
+            <div class="flashcard-face flashcard-back">
+              <div class="fc-face-head">
+                <span class="badge pill-accent">Topic ${esc(card.topic)}</span>
+                <span class="badge pill-norm">Answer &amp; Derivation</span>
+                <span class="sp"></span>
+                <span class="fc-hint-text muted small">Click to flip back ↻</span>
+              </div>
+              <div class="fc-face-body md">
+                ${renderMarkdown(card.back, "")}
+              </div>
+              <div class="fc-face-foot" onclick="event.stopPropagation()">
+                <div class="fc-rating-strip">
+                  <span class="fc-rate-prompt">Rate recall:</span>
+                  <button type="button" class="fc-rate-btn rate-1" data-rate="1" title="Shortcut: Press 1">
+                    <span class="rate-num">1</span>
+                    <span class="rate-lbl">Again</span>
+                    <span class="rate-interval">1d</span>
+                  </button>
+                  <button type="button" class="fc-rate-btn rate-2" data-rate="2" title="Shortcut: Press 2">
+                    <span class="rate-num">2</span>
+                    <span class="rate-lbl">Hard</span>
+                    <span class="rate-interval">1d</span>
+                  </button>
+                  <button type="button" class="fc-rate-btn rate-3" data-rate="3" title="Shortcut: Press 3">
+                    <span class="rate-num">3</span>
+                    <span class="rate-lbl">Good</span>
+                    <span class="rate-interval">3d</span>
+                  </button>
+                  <button type="button" class="fc-rate-btn rate-4" data-rate="4" title="Shortcut: Press 4">
+                    <span class="rate-num">4</span>
+                    <span class="rate-lbl">Easy</span>
+                    <span class="rate-interval">7d</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="fc-controls-bar">
+          <button type="button" class="btn" id="prevCardBtn" ${idx === 0 ? "disabled" : ""} title="Shortcut: Left Arrow (←)">← Previous</button>
+          <button type="button" class="btn" id="flipCardBtn">Flip Card (Space)</button>
+          <button type="button" class="btn" id="nextCardBtn" ${idx >= total - 1 ? "disabled" : ""} title="Shortcut: Right Arrow (→)">Next →</button>
+        </div>
+      </div>
+    `;
+
+    wireCardEvents(card);
+    wireFilters();
+  }
+
+  function wireCardEvents(card) {
+    const cardEl = document.getElementById("activeCard");
+    const flip = () => {
+      isFlipped = !isFlipped;
+      cardEl?.classList.toggle("is-flipped", isFlipped);
+    };
+
+    cardEl?.addEventListener("click", (e) => {
+      if (e.target.closest(".fc-rate-btn") || e.target.closest("a")) return;
+      flip();
+    });
+
+    document.querySelector(".flip-trigger-btn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      flip();
+    });
+
+    document.getElementById("flipCardBtn")?.addEventListener("click", flip);
+
+    document.getElementById("prevCardBtn")?.addEventListener("click", () => {
+      if (idx > 0) {
+        idx--;
+        isFlipped = false;
+        render();
+      }
+    });
+
+    document.getElementById("nextCardBtn")?.addEventListener("click", () => {
+      if (idx < deck.length - 1) {
+        idx++;
+        isFlipped = false;
+        render();
+      }
+    });
+
+    document.querySelectorAll(".fc-rate-btn").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const r = parseInt(btn.dataset.rate, 10);
+        saveFlashcardReview(card.id, r);
+        if (idx < deck.length - 1) {
+          idx++;
+          isFlipped = false;
+          render();
+        } else {
+          render();
+        }
+      });
+    });
+
+    document.getElementById("shuffleDeckBtn")?.addEventListener("click", () => {
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      idx = 0;
+      isFlipped = false;
+      render();
+    });
+
+    // Keyboard controls
+    const keyHandler = (e) => {
+      if (["input", "textarea", "select"].includes(document.activeElement?.tagName?.toLowerCase())) return;
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        flip();
+      } else if (e.key === "ArrowLeft" && idx > 0) {
+        e.preventDefault();
+        idx--;
+        isFlipped = false;
+        render();
+      } else if (e.key === "ArrowRight" && idx < deck.length - 1) {
+        e.preventDefault();
+        idx++;
+        isFlipped = false;
+        render();
+      } else if (["1", "2", "3", "4"].includes(e.key) && isFlipped) {
+        e.preventDefault();
+        const r = parseInt(e.key, 10);
+        saveFlashcardReview(card.id, r);
+        if (idx < deck.length - 1) {
+          idx++;
+          isFlipped = false;
+          render();
+        } else {
+          render();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", keyHandler, { once: true });
+  }
+
+  function wireFilters() {
+    document.querySelectorAll(".fc-pill[data-topic]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeTopic = btn.dataset.topic;
+        flashcardFilterTopic = activeTopic;
+        idx = 0;
+        isFlipped = false;
+        render();
+      });
+    });
+    document.querySelectorAll(".fc-pill[data-tag]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeTag = btn.dataset.tag;
+        flashcardFilterTag = activeTag;
+        idx = 0;
+        isFlipped = false;
+        render();
+      });
+    });
+  }
+
+  render();
+}
+
+
+/* ================================================================
+   5. FEHLERHEFT (MISTAKE LOG & STUMBLE TRACKER) (#/mistakes)
+   ================================================================ */
+
+let mistakesFilterTopic = "all";
+let mistakesFilterStatus = "open";
+
+async function viewMistakes(rest, q = {}) {
+  document.title = "Fehlerheft (Mistake Log) – TaskDashboard";
+  $app.innerHTML = `<div class="page"><div class="loading">Loading your Fehlerheft mistake logs…</div></div>`;
+
+  await fetchAndSyncProgress();
+  const c = await api("course");
+
+  // Load all course exercises to resolve titles and solutions
+  const exMap = new Map();
+  for (const t of c.topics) {
+    try {
+      const data = await api("exercises", { topic: t.id });
+      for (const ex of (data.exercises || [])) {
+        exMap.set(`${t.id}:${ex.num}`, { ...ex, topicId: t.id, topicTitle: t.title });
+      }
+    } catch (_) {}
+  }
+
+  // Populate from reviews that are rated hard
+  Object.entries(PROGRESS.reviews || {}).forEach(([key, rev]) => {
+    if (rev && (rev.rating === "hard" || rev.level === "hard") && !PROGRESS.mistakes[key]) {
+      const ex = exMap.get(key);
+      PROGRESS.mistakes[key] = {
+        key,
+        topic: key.split(":")[0] || "",
+        title: ex ? ex.title : `Exercise ${key.split(":")[1] || key}`,
+        reason: "Rated Hard during Practice review",
+        reflection: "",
+        resolved: false,
+        logged_at: rev.last_reviewed || new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+    }
+  });
+
+  let activeTopic = q.t || mistakesFilterTopic || "all";
+  let activeStatus = q.status || mistakesFilterStatus || "open";
+
+  function getMistakeList() {
+    return Object.values(PROGRESS.mistakes || {}).filter(m => {
+      if (activeTopic !== "all" && String(m.topic) !== activeTopic) return false;
+      if (activeStatus === "open" && m.resolved) return false;
+      if (activeStatus === "resolved" && !m.resolved) return false;
+      return true;
+    }).sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+  }
+
+  function render() {
+    const allMistakes = Object.values(PROGRESS.mistakes || {});
+    const openCount = allMistakes.filter(m => !m.resolved).length;
+    const resolvedCount = allMistakes.filter(m => m.resolved).length;
+    const list = getMistakeList();
+
+    const topicPills = [
+      `<button type="button" class="fc-pill ${activeTopic === "all" ? "on" : ""}" data-topic="all">All Topics (${allMistakes.length})</button>`,
+      ...c.topics.map(t => {
+        const cnt = allMistakes.filter(m => String(m.topic) === String(t.id)).length;
+        return `<button type="button" class="fc-pill ${activeTopic === String(t.id) ? "on" : ""}" data-topic="${esc(t.id)}">T${esc(t.id)}: ${esc(t.title.split(":")[0])} (${cnt})</button>`;
+      })
+    ].join("");
+
+    const statusPills = [
+      `<button type="button" class="fc-pill small ${activeStatus === "all" ? "on" : ""}" data-status="all">All (${allMistakes.length})</button>`,
+      `<button type="button" class="fc-pill small ${activeStatus === "open" ? "on" : ""}" data-status="open">⚠️ Open Stumbles (${openCount})</button>`,
+      `<button type="button" class="fc-pill small ${activeStatus === "resolved" ? "on" : ""}" data-status="resolved">✅ Mastered (${resolvedCount})</button>`
+    ].join("");
+
+    const cardsHtml = list.length === 0 ? `
+      <div class="card empty-state-card" style="text-align:center;padding:48px 20px;margin-top:20px">
+        <span style="font-size:3rem">🎯</span>
+        <h3>${activeStatus === "open" ? "No open mistakes in this category!" : "No items found."}</h3>
+        <p class="muted">Exercises where you rate "Hard" or click "Flag Fehlerheft" in Practice Mode will appear here for targeted review.</p>
+        <a href="#/practice" class="btn primary">Go to Practice Mode</a>
+      </div>
+    ` : list.map(m => {
+      const ex = exMap.get(m.key);
+      const [tid, exNum] = m.key.split(":");
+      const isResolved = Boolean(m.resolved);
+      const trapSec = ex ? (ex.sections || []).find(s => s.kind === "extra" || (s.title && s.title.toLowerCase().includes("trap"))) : null;
+      const solSec = ex ? (ex.sections || []).find(s => s.kind === "solution") : null;
+
+      return `
+        <div class="card mistake-card ${isResolved ? "is-resolved" : ""}" data-key="${esc(m.key)}">
+          <div class="mistake-head">
+            <div class="mistake-title-group">
+              <span class="badge pill-accent">Topic ${esc(tid)}</span>
+              <span class="badge ${isResolved ? "pill-accent" : "pill-warn"}">${isResolved ? "✓ Mastered" : "⚠️ Open"}</span>
+              <span class="mistake-ex-num"><b>Ex ${esc(exNum)}:</b> ${esc(m.title || (ex && ex.title) || "")}</span>
+            </div>
+            <div class="mistake-trigger-tag muted small">
+              Trigger: <b>${esc(m.reason || "Practice stumble")}</b>
+            </div>
+          </div>
+
+          <div class="mistake-reflection-wrap">
+            <label class="mistake-reflection-label" for="refl_${esc(m.key)}">
+              <span>💬 Post-Mortem Reflection &amp; Lesson Learned:</span>
+              <span class="reflection-saved-indicator muted small" id="saved_${esc(m.key)}">Auto-saved</span>
+            </label>
+            <textarea
+              class="mistake-reflection-input"
+              id="refl_${esc(m.key)}"
+              rows="2"
+              placeholder="Why did you stumble? What was the conceptual trap, and what is the rule or formula to remember on the exam?"
+            >${esc(m.reflection || "")}</textarea>
+          </div>
+
+          <div class="mistake-accordion" id="acc_${esc(m.key)}" style="display:none">
+            <div class="mistake-accordion-inner">
+              ${trapSec ? `
+                <div class="reveal extra" style="margin-bottom:12px">
+                  <div class="label">⚠️ Exam Trap:</div>
+                  <div class="md">${renderMarkdown(trapSec.md, "")}</div>
+                </div>
+              ` : ""}
+              ${solSec ? `
+                <div class="reveal solution">
+                  <div class="label">Solution:</div>
+                  <div class="md">${renderMarkdown(solSec.md, "")}</div>
+                </div>
+              ` : `<p class="muted">No solution text cached.</p>`}
+            </div>
+          </div>
+
+          <div class="mistake-actions">
+            <a href="#/practice/${enc(tid)}/${enc(exNum)}" class="btn primary small">⚡ Practice Now</a>
+            <button type="button" class="btn quiet small peek-btn" data-key="${esc(m.key)}">👁️ Peek Solution &amp; Trap</button>
+            <button type="button" class="btn quiet small toggle-mastered-btn" data-key="${esc(m.key)}">
+              ${isResolved ? "↺ Re-open" : "✅ Mark as Mastered"}
+            </button>
+            <button type="button" class="btn quiet small delete-mistake-btn" data-key="${esc(m.key)}" title="Remove from Fehlerheft">🗑️ Remove</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    $app.innerHTML = `
+      <div class="page mistakes-page">
+        <div class="mistakes-header">
+          <div>
+            <h1>📓 Fehlerheft (Mistake Log &amp; Stumble Tracker)</h1>
+            <p class="lead">A systematic record of exercises where intuition failed or exam traps were triggered. Write your post-mortems so you never repeat the same error on the exam.</p>
+          </div>
+          <div class="mistakes-stats-banner">
+            <div class="stat-pill"><span class="stat-num">${openCount}</span> <span class="stat-lbl">Open Stumbles</span></div>
+            <div class="stat-pill"><span class="stat-num">${resolvedCount}</span> <span class="stat-lbl">Mastered</span></div>
+          </div>
+        </div>
+
+        <div class="fc-filters-wrap">
+          <div class="fc-pills-row" role="tablist">${topicPills}</div>
+          <div class="fc-pills-row" role="tablist">${statusPills}</div>
+        </div>
+
+        <div class="mistakes-list">
+          ${cardsHtml}
+        </div>
+      </div>
+    `;
+
+    wireMistakeEvents();
+  }
+
+  function wireMistakeEvents() {
+    // Topic & status filters
+    document.querySelectorAll(".fc-pill[data-topic]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeTopic = btn.dataset.topic;
+        mistakesFilterTopic = activeTopic;
+        render();
+      });
+    });
+    document.querySelectorAll(".fc-pill[data-status]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeStatus = btn.dataset.status;
+        mistakesFilterStatus = activeStatus;
+        render();
+      });
+    });
+
+    // Textarea reflection auto-save
+    document.querySelectorAll(".mistake-reflection-input").forEach(tx => {
+      const key = tx.id.replace("refl_", "");
+      let timeout = null;
+      tx.addEventListener("input", () => {
+        clearTimeout(timeout);
+        const indicator = document.getElementById("saved_" + key);
+        if (indicator) indicator.textContent = "Saving…";
+        timeout = setTimeout(() => {
+          if (PROGRESS.mistakes[key]) {
+            PROGRESS.mistakes[key].reflection = tx.value;
+            PROGRESS.mistakes[key].updated_at = new Date().toISOString();
+            saveProgressToLocal();
+            postProgressToServer({ action: "mistake", mistakes: PROGRESS.mistakes });
+            if (indicator) indicator.textContent = "✓ Saved";
+          }
+        }, 500);
+      });
+    });
+
+    // Accordion peek solution
+    document.querySelectorAll(".peek-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.key;
+        const acc = document.getElementById("acc_" + key);
+        if (acc) {
+          const isOpen = acc.style.display !== "none";
+          acc.style.display = isOpen ? "none" : "block";
+          btn.textContent = isOpen ? "👁️ Peek Solution & Trap" : "Hide Solution Preview";
+        }
+      });
+    });
+
+    // Mark as Mastered
+    document.querySelectorAll(".toggle-mastered-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.key;
+        if (PROGRESS.mistakes[key]) {
+          PROGRESS.mistakes[key].resolved = !PROGRESS.mistakes[key].resolved;
+          PROGRESS.mistakes[key].updated_at = new Date().toISOString();
+          saveProgressToLocal();
+          postProgressToServer({ action: "mistake", mistakes: PROGRESS.mistakes });
+          render();
+        }
+      });
+    });
+
+    // Remove mistake
+    document.querySelectorAll(".delete-mistake-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.key;
+        if (confirm(`Remove Exercise ${key.split(":")[1]} from your Fehlerheft?`)) {
+          removeMistake(key);
+          render();
+        }
+      });
+    });
+  }
+
+  render();
 }
 
 

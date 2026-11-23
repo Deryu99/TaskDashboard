@@ -1251,16 +1251,18 @@ def api_progress(q) -> dict:
     """Read progress and spaced repetition schedule."""
     pf = get_progress_file()
     if not pf or not pf.is_file():
-        return {"solved": [], "reviews": {}, "updated_at": None}
+        return {"solved": [], "reviews": {}, "flashcards": {}, "mistakes": {}, "updated_at": None}
     try:
         data = json.loads(pf.read_text(encoding="utf-8"))
         return {
             "solved": data.get("solved") or [],
             "reviews": data.get("reviews") or {},
+            "flashcards": data.get("flashcards") or {},
+            "mistakes": data.get("mistakes") or {},
             "updated_at": data.get("updated_at")
         }
     except Exception:
-        return {"solved": [], "reviews": {}, "updated_at": None}
+        return {"solved": [], "reviews": {}, "flashcards": {}, "mistakes": {}, "updated_at": None}
 
 
 def save_progress(data: dict) -> tuple[int, dict]:
@@ -1302,13 +1304,28 @@ def save_progress(data: dict) -> tuple[int, dict]:
             if new_time >= old_time:
                 merged_reviews[k] = v
 
+    merged_flashcards = dict(existing.get("flashcards") or {})
+    incoming_flashcards = data.get("flashcards") or {}
+    for k, v in incoming_flashcards.items():
+        merged_flashcards[k] = v
+
+    merged_mistakes = dict(existing.get("mistakes") or {})
+    incoming_mistakes = data.get("mistakes") or {}
+    for k, v in incoming_mistakes.items():
+        if v is None:
+            merged_mistakes.pop(k, None)
+        else:
+            merged_mistakes[k] = v
+
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     payload = {
         "version": 1,
         "module": cur().id,
         "updated_at": now_iso,
         "solved": sorted(list(merged_solved)),
-        "reviews": merged_reviews
+        "reviews": merged_reviews,
+        "flashcards": merged_flashcards,
+        "mistakes": merged_mistakes,
     }
 
     try:
