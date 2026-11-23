@@ -443,6 +443,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill-no { background: var(--red-soft); color: var(--red); }
 .pill-warn { background: var(--warn-soft); color: var(--warn); }
 .pill-accent { background: var(--accent-soft); color: var(--accent); }
+.pill-slide { background: var(--surface-2); border-color: var(--accent); color: var(--accent); }
 
 /* bars */
 .bars { display: grid; gap: 6px; }
@@ -1648,6 +1649,43 @@ kbd {
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
+}
+
+.chat-grounding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin: 4px 0 6px 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  font-size: calc(0.75rem * var(--tutor-font-scale, 1));
+}
+.chat-grounding .grounding-label {
+  font-weight: 700;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.grounding-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+  transition: border-color 0.15s, background 0.15s;
+}
+.grounding-chip:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .assistant-chips {

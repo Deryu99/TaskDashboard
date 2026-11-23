@@ -1862,16 +1862,32 @@ async function viewSearch(_, q) {
   document.getElementById("gq").value = term;
   const scope = q.scope || "docs";
   $app.innerHTML = `<div class="page"><h1>Search</h1><div class="loading">Searching…</div></div>`;
-  const { results } = await api("search", { q: term, scope: scope === "all" ? "all" : "docs" });
+  const { results } = await api("search", { q: term, scope: scope === "all" ? "all" : scope === "slides" ? "slides" : "docs" });
   const re = new RegExp("(" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi");
   const mark = (s) => esc(s).replace(re, '<mark class="hl">$1</mark>');
   $app.innerHTML = `<div class="page"><h1>Search: “${esc(term)}”</h1>
-    <div class="tabs"><a href="#/search?q=${enc(term)}" class="${scope !== "all" ? "on" : ""}">Docs (Markdown)</a><a href="#/search?q=${enc(term)}&scope=all" class="${scope === "all" ? "on" : ""}">All text files (code, CSV, XML)</a></div>
-    <p class="muted">${results.length} file${results.length === 1 ? "" : "s"}${results.length >= 80 ? " (first 80)" : ""}</p>
+    <div class="tabs">
+      <a href="#/search?q=${enc(term)}" class="${scope === "docs" ? "on" : ""}">Docs &amp; Slides</a>
+      <a href="#/search?q=${enc(term)}&scope=slides" class="${scope === "slides" ? "on" : ""}">Slides only (PDF)</a>
+      <a href="#/search?q=${enc(term)}&scope=all" class="${scope === "all" ? "on" : ""}">All text files (code, CSV, XML)</a>
+    </div>
+    <p class="muted">${results.length} result${results.length === 1 ? "" : "s"}${results.length >= 120 ? " (first 120)" : ""}</p>
     ${results.map((r) => {
-      const link = r.practice ? `#/practice/${enc(r.practice.topic)}/${enc(r.practice.num)}` : r.path.endsWith(".md") ? `#/docs/${r.path}?hl=${enc(term)}` : `#/files/${r.path}`;
-      return `<div class="card" style="margin-bottom:10px"><div class="row"><a href="${link}"><b>${esc(r.title)}</b></a><span class="muted small mono">${esc(r.path)}</span><span class="sp"></span><span class="badge">${r.count}×</span></div>
-        <ul class="list small">${r.hits.map((h) => `<li><span class="mono muted">${h.line}</span><span>${mark(h.text)}</span></li>`).join("")}</ul></div>`;
+      const isPdf = r.kind === "pdf" || r.path.endsWith(".pdf");
+      const link = r.practice ? `#/practice/${enc(r.practice.topic)}/${enc(r.practice.num)}`
+        : isPdf ? `#/materials/${r.path}${r.page ? "?page=" + enc(r.page) : ""}`
+        : r.path.endsWith(".md") ? `#/docs/${r.path}?hl=${enc(term)}`
+        : `#/files/${r.path}`;
+      const badge = isPdf ? `<span class="badge pill-slide">📄 Slide p. ${r.page || 1}</span>` : `<span class="badge">${r.count}×</span>`;
+      return `<div class="card" style="margin-bottom:10px">
+        <div class="row">
+          <a href="${link}"><b>${esc(r.title)}</b></a>
+          <span class="muted small mono">${esc(r.path)}</span>
+          <span class="sp"></span>
+          ${badge}
+        </div>
+        <ul class="list small">${r.hits.map((h) => `<li><span class="mono muted">${h.line}</span><span>${mark(h.text)}</span></li>`).join("")}</ul>
+      </div>`;
     }).join("") || '<div class="empty">No matches.</div>'}</div>`;
 }
 
@@ -3232,6 +3248,20 @@ function getAssistantChipsHtml() {
   `;
 }
 
+function renderGroundingChips(assistantEl, grounding) {
+  if (!grounding || !grounding.length) return;
+  let gBox = assistantEl.querySelector(".chat-grounding");
+  if (!gBox) {
+    gBox = document.createElement("div");
+    gBox.className = "chat-grounding";
+    const mdEl = assistantEl.querySelector(".md");
+    if (mdEl) assistantEl.insertBefore(gBox, mdEl);
+    else assistantEl.appendChild(gBox);
+  }
+  gBox.innerHTML = `<span class="grounding-label" title="Referenced course slide pages">📚 Course references:</span> ` +
+    grounding.map(g => `<a class="grounding-chip" href="#/materials/${esc(g.path)}${g.page ? "?page=" + esc(g.page) : ""}" target="_blank" rel="noopener" title="${esc(g.snippet || '')}"><b>${esc(g.file)}</b> (p. ${esc(g.page)})</a>`).join(" ");
+}
+
 function renderMessagesList(msgList) {
   if (!msgList) return;
   if (!assistantMessages.length) {
@@ -3258,9 +3288,16 @@ function renderMessagesList(msgList) {
         </div>
       `;
     } else {
+      const gHtml = m.grounding && m.grounding.length ? `
+        <div class="chat-grounding">
+          <span class="grounding-label" title="Referenced course slide pages">📚 Course references:</span>
+          ${m.grounding.map(g => `<a class="grounding-chip" href="#/materials/${esc(g.path)}${g.page ? "?page=" + esc(g.page) : ""}" target="_blank" rel="noopener" title="${esc(g.snippet || '')}"><b>${esc(g.file)}</b> (p. ${esc(g.page)})</a>`).join(" ")}
+        </div>
+      ` : "";
       html += `
         <div class="chat-msg assistant">
           <div class="msg-author">AI Tutor (qwen2.5:7b)</div>
+          ${gHtml}
           <div class="md">${renderMarkdown(m.content, "")}</div>
         </div>
       `;
@@ -3494,6 +3531,10 @@ async function sendAssistantMessage(text, container) {
             if (raw === "[DONE]") break;
             try {
               const parsed = JSON.parse(raw);
+              if (parsed.grounding && parsed.grounding.length) {
+                assistantMsg.grounding = parsed.grounding;
+                renderGroundingChips(assistantEl, parsed.grounding);
+              }
               if (parsed.delta) {
                 assistantMsg.content += parsed.delta;
                 mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "") + '<span class="chat-cursor"></span>';

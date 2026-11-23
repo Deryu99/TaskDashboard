@@ -60,9 +60,13 @@ TaskDashboard/
   - `GET /api/settings` returns the current configuration and available module types.
   - `POST /api/settings` updates `config.json` and hot-reloads modules in-memory without needing to kill and restart the Python process.
   - `POST /api/settings/test_path` tests path existence, directory status, and item counts in real time.
-- **Local Ollama Proxy & Streaming:**
+- **Local Ollama Proxy, Streaming & Slide Excerpt RAG:**
   - `GET /<module_id>/api/assistant_status` queries Ollama's `http://127.0.0.1:11434/api/tags` to check model readiness and health.
-  - `POST /<module_id>/api/assistant/chat` streams LLM responses via Server-Sent Events (SSE) directly to the browser.
+  - `POST /<module_id>/api/assistant/chat` matches user queries against indexed slide decks, injects top matching excerpts into system prompts, and streams LLM responses via Server-Sent Events (SSE) with course slide grounding citations.
+  - `GET /<module_id>/api/slide_context` returns top relevant slide excerpts for arbitrary search terms.
+- **Pure Standard-Library PDF Text Indexing:**
+  - `extract_pdf_pages()` parses binary PDF files (FlateDecode streams and Object Streams) in pure Python standard library without external dependencies.
+  - Pages are cached in `CACHE` by file mtime and indexed in `api_search()` with deep-linking support (`#/materials/<path>?page=<n>`).
 - **Obsidian Notes Synchronization:**
   - `POST /<module_id>/api/note` saves Markdown files to the configured `notes_dir`. It performs mtime collision detection so edits in Obsidian are not accidentally overwritten.
 - **Security & CSRF Protection:**
@@ -88,8 +92,9 @@ TaskDashboard/
 | `GET` | `/<id>/api/notes` | Lists all files that have existing notes |
 | `GET` | `/<id>/api/progress` | Reads solved exercises and spaced repetition review schedule |
 | `POST` | `/<id>/api/progress` | Updates/merges solved exercises and confidence ratings with conflict resolution |
+| `GET` | `/<id>/api/slide_context` | Retrieves BM25-ranked course slide excerpts with exact slide/page references |
 | `GET` | `/<id>/api/assistant_status` | Checks Ollama service and available models |
-| `POST` | `/<id>/api/assistant/chat` | Streaming chat proxy to local Ollama model |
+| `POST` | `/<id>/api/assistant/chat` | Streaming chat proxy to local Ollama model with slide grounding SSE |
 | `GET` | `/<id>/raw/<path>` | Serves raw media, images, and PDF documents |
 
 ---

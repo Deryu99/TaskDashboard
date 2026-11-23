@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -445,41 +446,278 @@ def api_file(q):
     return out
 
 
+# ---------------------------------------------------------------- PDF extraction & slide RAG
+def clean_pdf_string(raw_bytes: bytes) -> str:
+    """Unescape PDF literal strings, octal escapes, and common TeX ligatures."""
+    def oct_repl(m):
+        try:
+            return chr(int(m.group(1), 8)).encode("latin1", "ignore")
+        except Exception:
+            return b""
+    b = re.sub(rb"\\([0-7]{1,3})", oct_repl, raw_bytes)
+    b = b.replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+    s = b.decode("latin1", errors="replace")
+    return s.replace("\x0c", "fi").replace("\x0e", "ffi").replace("\x0f", "fl").replace("\x10", "ff")
+
+
+def extract_pdf_pages(pdf_path: Path) -> list[dict]:
+    """Pure standard-library PDF page text extractor supporting direct objects, ObjStm, and Flate streams."""
+    try:
+        data = pdf_path.read_bytes()
+    except Exception:
+        return []
+
+    n = len(data)
+    content_streams: dict[int, bytes] = {}
+    obj_streams: list[bytes] = []
+
+    idx = 0
+    while True:
+        s_idx = data.find(b"stream", idx)
+        if s_idx == -1:
+            break
+        nl = s_idx + 6
+        if nl < n and data[nl:nl+1] == b"\r":
+            nl += 1
+        if nl < n and data[nl:nl+1] == b"\n":
+            nl += 1
+        e_idx = data.find(b"endstream", nl)
+        if e_idx == -1:
+            break
+
+        stream_bytes = data[nl:e_idx]
+        if stream_bytes.endswith(b"\r\n"):
+            stream_bytes = stream_bytes[:-2]
+        elif stream_bytes.endswith(b"\n") or stream_bytes.endswith(b"\r"):
+            stream_bytes = stream_bytes[:-1]
+
+        look_back = max(0, s_idx - 300)
+        chunk = data[look_back:s_idx]
+        m = re.findall(rb"(\d+)\s+\d+\s+obj", chunk)
+        obj_id = int(m[-1]) if m else 0
+
+        if b"/ObjStm" in chunk:
+            try:
+                obj_streams.append(zlib.decompress(stream_bytes))
+            except Exception:
+                pass
+        else:
+            try:
+                decomp = zlib.decompress(stream_bytes)
+            except Exception:
+                decomp = stream_bytes
+            if obj_id:
+                content_streams[obj_id] = decomp
+
+        idx = e_idx + 9
+
+    page_dicts: list[bytes] = []
+
+    def find_pages_in_bytes(buf: bytes):
+        pos = 0
+        while True:
+            p_idx = buf.find(b"/Type", pos)
+            if p_idx == -1:
+                break
+            sub = buf[p_idx:p_idx+20]
+            if (b"/Type/Page" in sub or b"/Type /Page" in sub) and not re.match(rb"/Type\s*/Pages\b", sub):
+                start = buf.rfind(b"<<", max(0, p_idx - 500), p_idx)
+                end = buf.find(b">>", p_idx, p_idx + 600)
+                if start != -1 and end != -1:
+                    page_dicts.append(buf[start:end+2])
+            pos = p_idx + 5
+
+    for decomp in obj_streams:
+        find_pages_in_bytes(decomp)
+    if not page_dicts:
+        find_pages_in_bytes(data)
+
+    pages_text: list[dict] = []
+    for i, pdict in enumerate(page_dicts, 1):
+        cm = re.search(rb"/Contents\s+(\d+)\s+0\s+R", pdict)
+        c_ids: list[int] = []
+        if cm:
+            c_ids.append(int(cm.group(1)))
+        else:
+            arr_m = re.search(rb"/Contents\s*\[(.*?)\]", pdict)
+            if arr_m:
+                c_ids.extend([int(x) for x in re.findall(rb"(\d+)\s+0\s+R", arr_m.group(1))])
+
+        page_chunks: list[str] = []
+        for cid in c_ids:
+            st = content_streams.get(cid, b"")
+            for tj in re.finditer(rb"\((.*?)\)\s*Tj", st):
+                page_chunks.append(clean_pdf_string(tj.group(1)))
+            for tj_arr in re.finditer(rb"\[(.*?)\]\s*TJ", st):
+                inner_strs = re.findall(rb"\((.*?)\)", tj_arr.group(1))
+                page_chunks.append("".join(clean_pdf_string(s) for s in inner_strs))
+
+        full_page = " ".join(page_chunks).strip()
+        full_page = re.sub(r"\s+", " ", full_page)
+        if full_page:
+            pages_text.append({"page": i, "text": full_page})
+
+    return pages_text
+
+
+def get_pdf_pages(pdf_path: Path) -> list[dict]:
+    """Retrieve extracted PDF pages, cached by file mtime."""
+    if not pdf_path.is_file():
+        return []
+    return CACHE.get(("pdf_pages", str(pdf_path)), [pdf_path], lambda: extract_pdf_pages(pdf_path))
+
+
+def find_relevant_slide_excerpts(query: str, context: dict | None = None, limit: int = 3) -> list[dict]:
+    """Find top matching course slide excerpts based on user question and exercise context."""
+    if cur().type != "course":
+        return []
+
+    query_text = (query or "").lower()
+    task_text = ((context or {}).get("task_text") or "").lower()
+    task_title = ((context or {}).get("task_title") or "").lower()
+    topic_title = ((context or {}).get("topic_title") or "").lower()
+    user_reasoning = ((context or {}).get("user_reasoning") or "").lower()
+    combined_query = f"{query_text} {task_title} {task_text[:200]} {topic_title} {user_reasoning[:150]}"
+
+    stopwords = {"the", "is", "at", "which", "on", "and", "a", "an", "in", "to", "for", "with", "that", "this", "it",
+                 "as", "by", "from", "or", "what", "how", "why", "can", "you", "my", "me", "we", "be", "are", "do", "does", "if"}
+    words = re.findall(r"\b[a-zA-Z]{3,}\b", combined_query)
+    keywords = [w for w in set(words) if w not in stopwords]
+    if not keywords:
+        return []
+
+    target_lecture = None
+    if context and context.get("source_path"):
+        target_lecture = Path(context["source_path"]).name.lower()
+
+    candidates = []
+    for p in walk_all({".pdf"}, 100_000_000):
+        p_name_lower = p.name.lower()
+        is_lecture = "lecture" in p_name_lower or "slide" in p_name_lower
+        is_sheet = "sheet" in p_name_lower or "sol" in p_name_lower
+
+        file_weight = 2.0 if is_lecture else (1.2 if is_sheet else 1.0)
+        if target_lecture and target_lecture in p_name_lower:
+            file_weight *= 3.0
+
+        pages = get_pdf_pages(p)
+        for item in pages:
+            page_num = item["page"]
+            txt = item["text"]
+            txt_lower = txt.lower()
+
+            matched_words = [kw for kw in keywords if kw in txt_lower]
+            if matched_words:
+                score = sum(1.0 + min(3, txt_lower.count(kw)) * 0.5 for kw in matched_words) * file_weight
+                if len(matched_words) >= 2:
+                    score *= 1.5
+                if task_title and task_title in txt_lower:
+                    score += 5.0
+
+                if score >= 2.0:
+                    best_kw = matched_words[0]
+                    m_pos = txt_lower.find(best_kw)
+                    s_start = max(0, m_pos - 80)
+                    s_end = min(len(txt), m_pos + 200)
+                    snippet = ("..." if s_start > 0 else "") + txt[s_start:s_end].strip() + ("..." if s_end < len(txt) else "")
+                    candidates.append({
+                        "file": p.name,
+                        "path": rel(p),
+                        "page": page_num,
+                        "score": score,
+                        "snippet": snippet,
+                        "matched_keywords": matched_words[:4]
+                    })
+
+    candidates.sort(key=lambda x: -x["score"])
+    unique_results = []
+    seen_per_file: dict[str, int] = {}
+    for c in candidates:
+        fn = c["file"]
+        if seen_per_file.get(fn, 0) < 2:
+            seen_per_file[fn] = seen_per_file.get(fn, 0) + 1
+            unique_results.append(c)
+        if len(unique_results) >= limit:
+            break
+
+    return unique_results
+
+
+def api_slide_context(q: dict) -> dict:
+    """API endpoint to query relevant course slide excerpts."""
+    query = q.get("q") or ""
+    context = {"task_id": q.get("task_id") or "", "task_title": q.get("task_title") or ""}
+    excerpts = find_relevant_slide_excerpts(query, context, limit=5)
+    return {"grounding": excerpts}
+
+
 def api_search(q):
     term = (q.get("q") or "").strip()
     if len(term) < 2:
         return {"results": []}
     rx = re.compile(re.escape(term), re.I)
-    exts = {".md"} if q.get("scope") != "all" else {".md", ".py", ".txt", ".csv", ".xml", ".sh", ".toml"}
+    scope = q.get("scope") or "docs"
+    exts = {".md"} if scope != "all" else {".md", ".py", ".txt", ".csv", ".xml", ".sh", ".toml"}
     results = []
-    ex_files = exercise_topics() if cur().type == "course" else {}
-    for p in walk_all(exts, 3_000_000):
-        r = rel(p)
-        if r in ex_files:  # search the tasks only, so a search never shows a hint or a solution
-            for ex in (exercise_file(r) or {}).get("exercises", []):
-                hay = f"{ex['title']}\n{ex['task']}"
-                n = len(rx.findall(hay))
+
+    # 1. Search markdown docs and exercises (unless scope is 'slides')
+    if scope != "slides":
+        ex_files = exercise_topics() if cur().type == "course" else {}
+        for p in walk_all(exts, 3_000_000):
+            r = rel(p)
+            if r in ex_files:  # search the tasks only, so a search never shows a hint or a solution
+                for ex in (exercise_file(r) or {}).get("exercises", []):
+                    hay = f"{ex['title']}\n{ex['task']}"
+                    n = len(rx.findall(hay))
+                    if n:
+                        line = next((l for l in hay.splitlines() if rx.search(l)), ex["title"])
+                        results.append({"path": r, "title": f"Exercise {ex['num']}: {ex['title']}", "count": n,
+                                        "practice": {"topic": ex_files[r], "num": ex["num"]},
+                                        "hits": [{"line": ex["num"], "text": line.strip()[:240]}]})
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            hits = []
+            for i, line in enumerate(text.splitlines(), 1):
+                if rx.search(line):
+                    hits.append({"line": i, "text": line.strip()[:240]})
+                    if len(hits) >= 5:
+                        break
+            if hits or rx.search(p.name):
+                results.append({"path": rel(p), "title": md_title(p) if p.suffix == ".md" else p.name,
+                                "hits": hits, "count": len(rx.findall(text))})
+            if len(results) >= 80:
+                break
+
+    # 2. Search PDF slides and materials (for course modules, or when scope is docs, slides, or all)
+    if scope in ("docs", "slides", "all", "materials"):
+        for p in walk_all({".pdf"}, 100_000_000):
+            r = rel(p)
+            pages = get_pdf_pages(p)
+            for item in pages:
+                page_num = item["page"]
+                txt = item["text"]
+                n = len(rx.findall(txt))
                 if n:
-                    line = next((l for l in hay.splitlines() if rx.search(l)), ex["title"])
-                    results.append({"path": r, "title": f"Exercise {ex['num']}: {ex['title']}", "count": n,
-                                    "practice": {"topic": ex_files[r], "num": ex["num"]},
-                                    "hits": [{"line": ex["num"], "text": line.strip()[:240]}]})
-            continue
-        try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        hits = []
-        for i, line in enumerate(text.splitlines(), 1):
-            if rx.search(line):
-                hits.append({"line": i, "text": line.strip()[:240]})
-                if len(hits) >= 5:
-                    break
-        if hits or rx.search(p.name):
-            results.append({"path": rel(p), "title": md_title(p) if p.suffix == ".md" else p.name,
-                            "hits": hits, "count": len(rx.findall(text))})
-        if len(results) >= 80:
-            break
+                    m = rx.search(txt)
+                    start = max(0, m.start() - 50)
+                    end = min(len(txt), m.end() + 100)
+                    snippet = ("..." if start > 0 else "") + txt[start:end].strip() + ("..." if end < len(txt) else "")
+                    results.append({
+                        "path": r,
+                        "title": f"{p.name} (page {page_num})",
+                        "page": page_num,
+                        "kind": "pdf",
+                        "count": n,
+                        "hits": [{"line": f"p. {page_num}", "text": snippet[:240]}]
+                    })
+                    if len(results) >= 120:
+                        break
+            if len(results) >= 120:
+                break
+
     results.sort(key=lambda r: -r["count"])
     return {"results": results}
 
@@ -1194,7 +1432,17 @@ def api_assistant_status(q: dict) -> dict:
     }
 
 
-def build_assistant_messages(messages: list, context: dict | None) -> list:
+def get_assistant_grounding(messages: list, context: dict | None) -> list[dict]:
+    """Extract query and retrieve top matching course slide excerpts."""
+    last_query = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            last_query = m.get("content", "")
+            break
+    return find_relevant_slide_excerpts(last_query, context, limit=3)
+
+
+def build_assistant_messages(messages: list, context: dict | None, grounding: list[dict] | None = None) -> list:
     sys_prompt = (
         "You are an encouraging, expert AI tutor for the university Machine Learning 1 (ML1) course.\n"
         "The student has little or no formal mathematical background. Follow these critical principles:\n"
@@ -1223,6 +1471,12 @@ def build_assistant_messages(messages: list, context: dict | None) -> list:
         if context.get("relevant_notes"):
             sys_prompt += f"\n\nRelevant Course Notes / Glossary:\n{context['relevant_notes'].strip()}"
         sys_prompt += "\n================================\n"
+
+    if grounding:
+        sys_prompt += "\n\n=== RELEVANT OFFICIAL COURSE SLIDE EXCERPTS ==="
+        for exc in grounding:
+            sys_prompt += f"\n[{exc['file']} - Slide/Page {exc['page']}]:\n\"{exc['snippet']}\"\n"
+        sys_prompt += "\nGuidance: Follow the exact definitions, symbols, thresholds, and conventions used in these course slides wherever relevant.\n===============================================\n"
 
     full = [{"role": "system", "content": sys_prompt}]
     for m in messages:
@@ -1469,7 +1723,7 @@ API = {"overview": api_overview, "docs": api_docs, "tree": api_tree, "file": api
        "datasets": api_datasets, "pairs": api_pairs, "pair": api_pair, "runs": api_runs,
        "run_pairs": api_run_pairs, "pairing": api_pairing, "course": api_course, "exercises": api_exercises,
        "note": api_note, "notes": api_notes, "assistant_status": api_assistant_status, "settings": api_settings,
-       "progress": api_progress}
+       "progress": api_progress, "slide_context": api_slide_context}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1615,7 +1869,8 @@ class Handler(SimpleHTTPRequestHandler):
             if not is_ollama_alive():
                 return self.send_json({"error": "Ollama service is not running. Please start Ollama."}, 503)
 
-        full_messages = build_assistant_messages(messages, context)
+        grounding = get_assistant_grounding(messages, context)
+        full_messages = build_assistant_messages(messages, context, grounding=grounding)
         payload = json.dumps({
             "model": model,
             "messages": full_messages,
@@ -1637,6 +1892,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+
+        if grounding:
+            grounding_data = [{"file": g["file"], "path": g["path"], "page": g["page"], "snippet": g["snippet"][:180]} for g in grounding]
+            self.wfile.write(f"data: {json.dumps({'grounding': grounding_data})}\n\n".encode("utf-8"))
+            self.wfile.flush()
 
         try:
             for line in resp:
