@@ -816,7 +816,7 @@ const TYPES = {
   },
   course: {
     nav: [["", "Study plan"], ["practice", "Practice"], ["mock", "Mock Exam"], ["flashcards", "Flashcards"], ["formulas", "Formulas"], ["playground", "Playground"], ["docs", "Notes"], ["materials", "Materials"], ["files", "Files"]],
-    views: () => ({ "": viewCourse, practice: viewPractice, mock: viewMockExam, flashcards: viewFlashcards, mistakes: viewMistakes, formulas: viewFormulas, playground: viewPlayground, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
+    views: () => ({ "": viewCourse, practice: viewPractice, mock: viewMockExam, flashcards: viewFlashcards, mistakes: viewMistakes, formulas: viewFormulas, playground: viewPlayground, cheatsheet: viewCheatSheet, materials: viewMaterials, docs: viewDocs, files: viewFiles, search: viewSearch, settings: viewSettings }),
     search: "Search notes…",
   },
 };
@@ -2503,10 +2503,102 @@ async function viewCourse(_, q = {}) {
     </li>`;
   };
 
+  // Exam Readiness Calculation
+  const today = getLocalDateStr();
+  const topicReadiness = (c.topics || []).map((t, idx) => {
+    const items = t.exercises?.items || [];
+    if (!items.length) return { topic: t, pct: 0, solved: 0, total: 0, idx: idx + 1 };
+    let weightedScore = 0;
+    let solvedCount = 0;
+    for (const ex of items) {
+      const key = exKey(t.id, ex.num);
+      if (PROGRESS.solved.has(key)) {
+        solvedCount++;
+        const rev = PROGRESS.reviews[key];
+        let w = 0.75;
+        if (rev && rev.level === "easy") w = 1.0;
+        else if (rev && rev.level === "med") w = 0.85;
+        else if (rev && rev.level === "hard") w = 0.5;
+        if (rev && rev.due_date && rev.due_date <= today) w *= 0.8;
+        weightedScore += w;
+      }
+    }
+    const pct = Math.round((weightedScore / items.length) * 100);
+    return { topic: t, pct, solved: solvedCount, total: items.length, idx: idx + 1 };
+  });
+
+  const totalExCount = topicReadiness.reduce((s, r) => s + r.total, 0);
+  const totalSolvedWeighted = topicReadiness.reduce((s, r) => s + (r.pct * r.total) / 100, 0);
+  const overallPct = totalExCount > 0 ? Math.round((totalSolvedWeighted / totalExCount) * 100) : 0;
+
+  // Find lowest readiness topic for recommendation
+  let lowestTopic = null;
+  for (const r of topicReadiness) {
+    if (!lowestTopic || r.pct < lowestTopic.pct) {
+      lowestTopic = r;
+    }
+  }
+
+  let recomText = "";
+  let recomLink = "#/mock";
+  let recomBtnText = "Take Mock Exam →";
+  if (lowestTopic && lowestTopic.pct < 100) {
+    recomText = `Focus on <b>${esc(lowestTopic.topic.title)}</b> (${lowestTopic.pct}% ready). Review practice exercises and flashcard traps.`;
+    let firstEx = lowestTopic.topic.exercises?.items?.[0]?.num || 1;
+    for (const ex of lowestTopic.topic.exercises?.items || []) {
+      const key = exKey(lowestTopic.topic.id, ex.num);
+      if (!PROGRESS.solved.has(key)) {
+        firstEx = ex.num;
+        break;
+      }
+    }
+    recomLink = `#/practice/${enc(lowestTopic.topic.id)}/${enc(firstEx)}`;
+    recomBtnText = `Practice Topic ${lowestTopic.idx} →`;
+  } else {
+    recomText = "Outstanding! All topics are at peak readiness. Put your skills to the test under timed conditions.";
+  }
+
+  const readinessRadarHtml = `
+    <div class="card exam-readiness-card">
+      <div class="readiness-card-head">
+        <div>
+          <h3 style="margin:0 0 2px">Exam Readiness Radar</h3>
+          <p class="muted small" style="margin:0">Weighted mastery score across all course modules based on practice completion and spaced repetition retention.</p>
+        </div>
+        <div class="readiness-score-badge">
+          <span class="readiness-pct">${overallPct}%</span>
+          <span class="readiness-lbl">Overall Readiness</span>
+        </div>
+      </div>
+      <div class="readiness-grid">
+        ${topicReadiness.map(r => {
+          const barColor = r.pct >= 80 ? "var(--green, #059669)" : r.pct >= 50 ? "var(--accent, #0284c7)" : "var(--amber, #d97706)";
+          return `
+            <div class="readiness-topic-item">
+              <div class="readiness-topic-hdr">
+                <span class="readiness-name" title="${esc(r.topic.title)}">T${r.idx}: ${esc(r.topic.title)}</span>
+                <span class="readiness-val">${r.pct}%</span>
+              </div>
+              <div class="readiness-bar-track">
+                <div class="readiness-bar-fill" style="width:${r.pct}%; background:${barColor}"></div>
+              </div>
+              <div class="readiness-sub muted">${r.solved} of ${r.total} solved</div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+      <div class="readiness-recommendation">
+        <span>💡 <b>Recommended Next:</b> ${recomText}</span>
+        <a class="btn small" href="${recomLink}">${recomBtnText}</a>
+      </div>
+    </div>
+  `;
+
   $app.innerHTML = `<div class="page">
     <h1>${esc(c.title)}</h1>
     <p class="lead">${totalEx ? `${doneEx} of ${totalEx} exercises solved.` : ""} ${c.progress.done} of ${c.progress.total} topics done.${examLine}</p>
     ${nextBlock}
+    ${readinessRadarHtml}
     ${srQueueHtml}
     <div class="study-tools-strip">
       <a href="#/mock" class="tool-banner-card card">
@@ -2542,6 +2634,13 @@ async function viewCourse(_, q = {}) {
         <div>
           <b>2D Visual Playground</b>
           <span class="muted small">Interactive classifiers, PCA &amp; Bias-Variance</span>
+        </div>
+      </a>
+      <a href="#/cheatsheet" class="tool-banner-card card">
+        <span class="tool-banner-icon" aria-hidden="true">📄</span>
+        <div>
+          <b>A4 Exam Cheat-Sheet</b>
+          <span class="muted small">Printable 2/3-col Spickzettel generator</span>
         </div>
       </a>
     </div>
@@ -7091,6 +7190,391 @@ async function viewMistakes(rest, q = {}) {
   }
 
   render();
+}
+
+
+
+/* ================================================================
+   A4 EXAM CHEAT-SHEET / SPICKZETTEL GENERATOR (#/cheatsheet)
+   ================================================================ */
+
+async function viewCheatSheet(rest, q = {}) {
+  const c = await api("course");
+  await fetchAndSyncProgress();
+
+  const colsKey = "taskdashboard:cheatsheet:cols";
+  const fsKey = "taskdashboard:cheatsheet:fs";
+  const notesKey = `taskdashboard:${MOD?.id || "ml1"}:cheatsheet:notes`;
+
+  let currentCols = localStorage.getItem(colsKey) || "cols-2";
+  let currentFs = localStorage.getItem(fsKey) || "8pt";
+  let customNotes = localStorage.getItem(notesKey) || "";
+
+  const topicsData = [
+    {
+      id: "t1",
+      num: 1,
+      title: "Bayes Decision Theory & Generative Models",
+      formulas: `
+- **Bayes' Theorem**: $P(\\omega_j | \\mathbf{x}) = \\frac{p(\\mathbf{x} | \\omega_j) P(\\omega_j)}{p(\\mathbf{x})}$, where $p(\\mathbf{x}) = \\sum_{k=1}^C p(\\mathbf{x} | \\omega_k) P(\\omega_k)$.
+- **Bayes Decision Rule**: Decide $\\omega_1$ if $P(\\omega_1 | \\mathbf{x}) > P(\\omega_2 | \\mathbf{x}) \\iff \\frac{p(\\mathbf{x}|\\omega_1)}{p(\\mathbf{x}|\\omega_2)} > \\frac{P(\\omega_2)}{P(\\omega_1)}$.
+- **Conditional Risk**: $R(\\alpha_i | \\mathbf{x}) = \\sum_{j=1}^C \\lambda_{ij} P(\\omega_j | \\mathbf{x})$. Zero-One loss: $\\lambda_{ij} = 0$ if $i=j$, $1$ if $i \\neq j$.
+- **General 2-Class Threshold**: Decide $\\omega_1$ if $\\frac{p(\\mathbf{x}|\\omega_1)}{p(\\mathbf{x}|\\omega_2)} > \\frac{(\\lambda_{12} - \\lambda_{22}) P(\\omega_2)}{(\\lambda_{21} - \\lambda_{11}) P(\\omega_1)}$.
+- **Gaussian Discriminant**: $g_i(\\mathbf{x}) = -\\frac{1}{2}(\\mathbf{x} - \\boldsymbol{\\mu}_i)^T \\boldsymbol{\\Sigma}_i^{-1}(\\mathbf{x} - \\boldsymbol{\\mu}_i) - \\frac{d}{2}\\ln(2\\pi) - \\frac{1}{2}\\ln|\\boldsymbol{\\Sigma}_i| + \\ln P(\\omega_i)$.
+`,
+      rules: `
+- **Case 1 (Spherical)**: $\\boldsymbol{\\Sigma}_i = \\sigma^2 \\mathbf{I} \\implies$ linear boundary, nearest Euclidean centroid if equal priors.
+- **Case 2 (Tied Covariance)**: $\\boldsymbol{\\Sigma}_i = \\boldsymbol{\\Sigma} \\implies$ linear boundary (LDA), Mahalanobis metric: $d_M^2(\\mathbf{x}, \\boldsymbol{\\mu}) = (\\mathbf{x}-\\boldsymbol{\\mu})^T\\boldsymbol{\\Sigma}^{-1}(\\mathbf{x}-\\boldsymbol{\\mu})$.
+- **Case 3 (Arbitrary Covariance)**: $\\boldsymbol{\\Sigma}_i$ unequal $\\implies$ quadratic boundary (QDA), hyper-ellipsoids, parabolas, or hyperbolas.
+`,
+      traps: `
+- *Prior shift:* Increasing prior $P(\\omega_1)$ shifts the boundary towards the rarer class, expanding $\\omega_1$'s decision region.
+- *Reject option:* When minimum risk exceeds threshold $\\lambda_r$, withhold decision (reject) to prevent costly errors.
+`
+    },
+    {
+      id: "t2",
+      num: 2,
+      title: "Parameter Estimation: MLE & MAP",
+      formulas: `
+- **Log-Likelihood**: $\\ell(\\boldsymbol{\\theta}) = \\sum_{k=1}^N \\ln p(\\mathbf{x}_k | \\boldsymbol{\\theta})$.
+- **MLE (Maximum Likelihood)**: $\\hat{\\boldsymbol{\\theta}}_{\\text{MLE}} = \\arg\\max_{\\boldsymbol{\\theta}} \\ell(\\boldsymbol{\\theta})$. Score equation: $\\nabla_{\\boldsymbol{\\theta}} \\ell(\\boldsymbol{\\theta}) = \\mathbf{0}$.
+- **Gaussian MLE**: $\\hat{\\boldsymbol{\\mu}} = \\frac{1}{N} \\sum_{k=1}^N \\mathbf{x}_k$ (unbiased), $\\hat{\\boldsymbol{\\Sigma}}_{\\text{MLE}} = \\frac{1}{N}\\sum_{k=1}^N (\\mathbf{x}_k - \\hat{\\boldsymbol{\\mu}})(\\mathbf{x}_k - \\hat{\\boldsymbol{\\mu}})^T$ (biased).
+- **MAP (Maximum A Posteriori)**: $\\hat{\\boldsymbol{\\theta}}_{\\text{MAP}} = \\arg\\max_{\\boldsymbol{\\theta}} [\\ln p(\\mathcal{D}|\\boldsymbol{\\theta}) + \\ln p(\\boldsymbol{\\theta})]$.
+- **Gaussian Conjugate Prior**: Likelihood $\\mathcal{N}(\\mu, \\sigma^2)$, prior $\\mu \\sim \\mathcal{N}(\\mu_0, \\sigma_0^2) \\implies \\hat{\\mu}_{\\text{MAP}} = \\frac{N\\sigma_0^2}{N\\sigma_0^2 + \\sigma^2} \\bar{x} + \\frac{\\sigma^2}{N\\sigma_0^2 + \\sigma^2} \\mu_0$.
+`,
+      rules: `
+- **Asymptotic Convergence**: As $N \\to \\infty$, the data likelihood dominates the prior $\\implies \\hat{\\boldsymbol{\\theta}}_{\\text{MAP}} \\to \\hat{\\boldsymbol{\\theta}}_{\\text{MLE}}$.
+- **Full Bayesian Estimation**: Treats $\\boldsymbol{\\theta}$ as random variable; computes posterior distribution $p(\\boldsymbol{\\theta}|\\mathcal{D}) \\propto p(\\mathcal{D}|\\boldsymbol{\\theta})p(\\boldsymbol{\\theta})$ and integrates out parameters for prediction: $p(\\mathbf{x}|\\mathcal{D}) = \\int p(\\mathbf{x}|\\boldsymbol{\\theta})p(\\boldsymbol{\\theta}|\\mathcal{D})d\\boldsymbol{\\theta}$.
+`,
+      traps: `
+- *Variance bias:* $\\mathbb{E}[\\hat{\\sigma}_{\\text{MLE}}^2] = \\frac{N-1}{N} \\sigma^2$. Unbiased estimator requires dividing sum of squared errors by $N-1$.
+- *Point estimate vs posterior:* MLE and MAP provide single point vectors; only full Bayesian integration preserves parameter uncertainty.
+`
+    },
+    {
+      id: "t3",
+      num: 3,
+      title: "Principal Component Analysis (PCA)",
+      formulas: `
+- **Sample Covariance**: $\\mathbf{S} = \\frac{1}{N}\\sum_{n=1}^N (\\mathbf{x}_n - \\bar{\\mathbf{x}})(\\mathbf{x}_n - \\bar{\\mathbf{x}})^T$. Must zero-center data: $\\bar{\\mathbf{x}} = \\mathbf{0}$.
+- **Variance Maximization**: $\\max_{\\mathbf{u}_1} \\mathbf{u}_1^T \\mathbf{S} \\mathbf{u}_1$ s.t. $\\mathbf{u}_1^T \\mathbf{u}_1 = 1 \\implies \\mathbf{S}\\mathbf{u}_1 = \\lambda_1 \\mathbf{u}_1$.
+- **Eigendecomposition**: $\\mathbf{S} = \\mathbf{U}\\boldsymbol{\\Lambda}\\mathbf{U}^T$, with sorted eigenvalues $\\lambda_1 \\ge \\lambda_2 \\ge \\dots \\ge \\lambda_d \\ge 0$.
+- **Projection & Reconstruction**: Coordinate $z_{ni} = \\mathbf{u}_i^T(\\mathbf{x}_n - \\bar{\\mathbf{x}})$; reconstructed $\\tilde{\\mathbf{x}}_n = \\bar{\\mathbf{x}} + \\sum_{j=1}^M z_{nj}\\mathbf{u}_j$.
+- **Explained Variance Ratio**: $\\frac{\\sum_{j=1}^M \\lambda_j}{\\sum_{k=1}^d \\lambda_k}$. Total variance equals trace $\\operatorname{Tr}(\\mathbf{S}) = \\sum_{i=1}^d \\lambda_i$.
+`,
+      rules: `
+- **Reconstruction Error**: Reconstruction error equals sum of discarded eigenvalues: $J_M = \\sum_{j=M+1}^d \\lambda_j$.
+- **Orthogonality**: Principal eigenvectors are mutually orthogonal: $\\mathbf{u}_i^T \\mathbf{u}_j = 0$ for $i \\neq j$.
+- **Feature Scaling**: When features have disparate units, perform PCA on correlation matrix (z-score standardized features: $(x-\\mu)/\\sigma$).
+`,
+      traps: `
+- *Centering is mandatory:* Failing to subtract the sample mean $\\bar{\\mathbf{x}}$ leads to an erroneous first principal component pointing towards the mean offset.
+- *Unsupervised vs classification:* PCA direction of maximum variance may be completely orthogonal to the optimal classification boundary!
+`
+    },
+    {
+      id: "t4",
+      num: 4,
+      title: "Linear Classifiers: Fisher LDA & SVM",
+      formulas: `
+- **Fisher's LDA Objective**: Maximize $J(\\mathbf{w}) = \\frac{\\mathbf{w}^T \\mathbf{S}_B \\mathbf{w}}{\\mathbf{w}^T \\mathbf{S}_W \\mathbf{w}} \\implies \\mathbf{w}^* \\propto \\mathbf{S}_W^{-1}(\\mathbf{m}_1 - \\mathbf{m}_2)$.
+- **Scatter Matrices**: $\\mathbf{S}_B = (\\mathbf{m}_1 - \\mathbf{m}_2)(\\mathbf{m}_1 - \\mathbf{m}_2)^T$, $\\mathbf{S}_W = \\sum_{x \\in C_1} (\\mathbf{x}-\\mathbf{m}_1)(\\mathbf{x}-\\mathbf{m}_1)^T + \\sum_{x \\in C_2} (\\mathbf{x}-\\mathbf{m}_2)(\\mathbf{x}-\\mathbf{m}_2)^T$.
+- **Hard-Margin SVM**: $\\min_{\\mathbf{w}, b} \\frac{1}{2}\\|\\mathbf{w}\\|^2$ s.t. $y_n(\\mathbf{w}^T \\mathbf{x}_n + b) \\ge 1, \\forall n$. Geometric margin $\\gamma = \\frac{2}{\\|\\mathbf{w}\\|}$.
+- **Soft-Margin SVM**: $\\min_{\\mathbf{w}, b, \\boldsymbol{\\xi}} \\frac{1}{2}\\|\\mathbf{w}\\|^2 + C\\sum_{n=1}^N \\xi_n$ s.t. $y_n(\\mathbf{w}^T\\mathbf{x}_n + b) \\ge 1 - \\xi_n, \\xi_n \\ge 0$.
+- **SVM Dual**: $\\max_{\\boldsymbol{\\alpha}} \\sum_n \\alpha_n - \\frac{1}{2}\\sum_{n,m} \\alpha_n\\alpha_m y_n y_m k(\\mathbf{x}_n, \\mathbf{x}_m)$ s.t. $0 \\le \\alpha_n \\le C, \\sum_n \\alpha_n y_n = 0$.
+- **Common Kernels**: Linear: $\\mathbf{x}^T\\mathbf{x}'$; Polynomial: $(\\mathbf{x}^T\\mathbf{x}' + c)^d$; RBF: $\\exp(-\\gamma \\|\\mathbf{x}-\\mathbf{x}'\\|^2)$.
+`,
+      rules: `
+- **Support Vectors**: Points on the margin have $\\alpha_n > 0$. Only support vectors define $\\mathbf{w} = \\sum_{n \\in SV} \\alpha_n y_n \\mathbf{x}_n$.
+- **Hyperparameter $C$**: Large $C \\to$ high penalty on misclassifications (narrow margin, risks overfitting); small $C \\to$ soft margin, more slack tolerance.
+- **RBF Parameter $\\gamma$**: High $\\gamma \\implies$ narrow Gaussian bells, complex curved boundaries; low $\\gamma \\implies$ smooth, nearly linear boundary.
+`,
+      traps: `
+- *Orthogonality of $\\mathbf{w}$:* The weight vector $\\mathbf{w}$ is normal (perpendicular) to the decision boundary plane $\\mathbf{w}^T\\mathbf{x}+b=0$.
+- *Non-support vectors:* Any training sample with $\\alpha_n = 0$ can be perturbed or deleted without changing the boundary!
+`
+    },
+    {
+      id: "t5",
+      num: 5,
+      title: "Clustering & Expectation-Maximization (EM)",
+      formulas: `
+- **K-Means Distortion Objective**: $J = \\sum_{n=1}^N \\sum_{k=1}^K r_{nk} \\|\\mathbf{x}_n - \\boldsymbol{\\mu}_k\\|^2$, where $r_{nk} \\in \\{0, 1\\}$.
+- **K-Means Steps**: Assignment: $r_{nk} = 1$ if $k = \\arg\\min_j \\|\\mathbf{x}_n - \\boldsymbol{\\mu}_j\\|^2$; Update: $\\boldsymbol{\\mu}_k = \\frac{\\sum_n r_{nk}\\mathbf{x}_n}{\\sum_n r_{nk}}$.
+- **Gaussian Mixture Model (GMM)**: $p(\\mathbf{x}) = \\sum_{k=1}^K \\pi_k \\mathcal{N}(\\mathbf{x} | \\boldsymbol{\\mu}_k, \\boldsymbol{\\Sigma}_k)$, with $\\sum_k \\pi_k = 1$.
+- **EM E-step (Posterior Responsibilities)**: $\\gamma_{nk} = \\frac{\\pi_k \\mathcal{N}(\\mathbf{x}_n | \\boldsymbol{\\mu}_k, \\boldsymbol{\\Sigma}_k)}{\\sum_{j=1}^K \\pi_j \\mathcal{N}(\\mathbf{x}_n | \\boldsymbol{\\mu}_j, \\boldsymbol{\\Sigma}_j)}$.
+- **EM M-step (Parameter Updates)**: $N_k = \\sum_n \\gamma_{nk}$, $\\pi_k = \\frac{N_k}{N}$, $\\boldsymbol{\\mu}_k = \\frac{1}{N_k}\\sum_n \\gamma_{nk}\\mathbf{x}_n$, $\\boldsymbol{\\Sigma}_k = \\frac{1}{N_k}\\sum_n \\gamma_{nk}(\\mathbf{x}_n - \\boldsymbol{\\mu}_k)(\\mathbf{x}_n - \\boldsymbol{\\mu}_k)^T$.
+`,
+      rules: `
+- **Convergence**: Both K-Means and EM are guaranteed to monotonically increase / decrease the objective, converging to a local optimum (not global).
+- **K-Means as Limiting Case**: K-Means is equivalent to EM on a GMM where covariances are spherical $\\boldsymbol{\\Sigma}_k = \\sigma^2 \\mathbf{I}$ and $\\sigma^2 \\to 0$.
+- **K-Means++**: Picks initial centers with probability proportional to squared distance $D(\\mathbf{x})^2$ from existing centers, guaranteeing $O(\\log K)$ competitive ratio.
+`,
+      traps: `
+- *Shape assumptions:* K-Means assumes convex, isotropic (spherical) clusters with similar variance and size. Fails on elongated manifolds!
+- *GMM singularities:* If a component center falls directly on a single data point $\\mathbf{x}_n$ and $\\boldsymbol{\\Sigma}_k \\to \\mathbf{0}$, likelihood diverges to $+\\infty$.
+`
+    },
+    {
+      id: "t6",
+      num: 6,
+      title: "Regression, Regularization & Evaluation",
+      formulas: `
+- **OLS Normal Equations**: $\\mathbf{w}_{\\text{OLS}} = (\\mathbf{X}^T \\mathbf{X})^{-1} \\mathbf{X}^T \\mathbf{y}$. Residual sum of squares: $\\|\\mathbf{y} - \\mathbf{X}\\mathbf{w}\\|^2$.
+- **Ridge Regression ($L_2$)**: $\\min_{\\mathbf{w}} \\|\\mathbf{y} - \\mathbf{X}\\mathbf{w}\\|^2 + \\lambda \\|\\mathbf{w}\\|_2^2 \\implies \\mathbf{w}_{\\text{ridge}} = (\\mathbf{X}^T \\mathbf{X} + \\lambda \\mathbf{I})^{-1} \\mathbf{X}^T \\mathbf{y}$.
+- **Lasso Regression ($L_1$)**: $\\min_{\\mathbf{w}} \\|\\mathbf{y} - \\mathbf{X}\\mathbf{w}\\|^2 + \\lambda \\|\\mathbf{w}\\|_1$. Non-smooth diamond constraint $\\implies$ exact sparse feature selection.
+- **Bias-Variance Decomposition**: $\\mathbb{E}[(y - \\hat{f}(\\mathbf{x}))^2] = \\operatorname{Bias}[\\hat{f}(\\mathbf{x})]^2 + \\operatorname{Var}[\\hat{f}(\\mathbf{x})] + \\sigma_\\epsilon^2$.
+- **Classification Metrics**:
+  - Precision $= \\frac{TP}{TP + FP}$, Recall (TPR) $= \\frac{TP}{TP + FN}$, Specificity (TNR) $= \\frac{TN}{TN + FP}$.
+  - $F_1\\text{-score} = 2 \\cdot \\frac{\\text{Precision} \\cdot \\text{Recall}}{\\text{Precision} + \\text{Recall}} = \\frac{2TP}{2TP + FP + FN}$.
+`,
+      rules: `
+- **Ridge vs Lasso**: Ridge shrinks collinear weights together; Lasso arbitrarily selects one and zeroes out the others.
+- **Singularity Protection**: $\\mathbf{X}^T\\mathbf{X} + \\lambda\\mathbf{I}$ is always strictly positive definite and invertible for $\\lambda > 0$, even when $p > N$.
+- **ROC vs PR Curve**: ROC curve (TPR vs FPR) is invariant to class ratio changes; Precision-Recall curve is preferred under heavy class imbalance.
+`,
+      traps: `
+- *L2 vs L1 sparsity:* Ridge shrinks coefficients towards zero asymptotically but never sets them exactly to zero.
+- *Test set leakage:* Feature scaling, imputation, and PCA must be fitted strictly on training folds and only applied to validation/test sets!
+`
+    }
+  ];
+
+  function renderCard(t) {
+    const formulasHtml = renderMarkdown(t.formulas, "");
+    const rulesHtml = renderMarkdown(t.rules, "");
+    const trapsHtml = renderMarkdown(t.traps, "");
+
+    return `
+      <div class="cs-card" id="cs-topic-${t.id}">
+        <div class="cs-card-hdr t${t.num}">T${t.num}: ${esc(t.title)}</div>
+        <div class="cs-card-body">
+          <div class="cs-sec cs-sec-formulas">
+            <b>Key Formulas &amp; Definitions:</b>
+            ${formulasHtml}
+          </div>
+          <div class="cs-sec cs-sec-rules">
+            <b>Decision Rules &amp; Properties:</b>
+            ${rulesHtml}
+          </div>
+          <div class="cs-trap-sec">
+            <b>⚠️ Exam Traps:</b>
+            ${trapsHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCustomCard(notes) {
+    if (!notes.trim()) return "";
+    const notesHtml = renderMarkdown(notes, "");
+    return `
+      <div class="cs-card custom-notes-card" id="cs-custom-notes-card">
+        <div class="cs-card-hdr" style="color:var(--accent)">📌 Personal Notes &amp; Derivations</div>
+        <div class="cs-card-body">
+          ${notesHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  const days = c.exam_date ? daysUntil(c.exam_date) : null;
+  const examLine = days == null ? "" : days > 0 ? `Exam in ${days} days` : days === 0 ? "Exam today" : "Exam completed";
+
+  document.title = "A4 Exam Cheat-Sheet (Spickzettel) – TaskDashboard";
+  $app.innerHTML = `
+    <div class="cheatsheet-page">
+      <div class="breadcrumbs no-print">
+        <a href="#/">← Back to Study Plan</a>
+        <span class="sep">/</span>
+        <span>A4 Exam Cheat-Sheet (Spickzettel)</span>
+      </div>
+
+      <div class="card cheatsheet-toolbar no-print">
+        <div class="cheatsheet-toolbar-head">
+          <div>
+            <h2 style="margin:0 0 4px">📄 A4 Exam Cheat-Sheet Generator</h2>
+            <p class="muted small" style="margin:0">Create a high-density, printable 2- or 3-column reference sheet with verified KaTeX formulas, decision boundaries, and exam traps.</p>
+          </div>
+          <div class="row" style="gap:10px">
+            <button type="button" class="btn" id="csResetBtn">Reset Layout</button>
+            <button type="button" class="btn primary" id="csPrintBtn">🖨️ Print / Save PDF</button>
+          </div>
+        </div>
+
+        <div class="cheatsheet-controls-grid">
+          <div class="ctrl-group">
+            <label class="small muted"><b>Layout Columns:</b></label>
+            <div class="btn-group">
+              <button type="button" class="btn small ${currentCols === 'cols-2' ? 'primary' : ''}" id="csCols2Btn">2 Columns (Standard)</button>
+              <button type="button" class="btn small ${currentCols === 'cols-3' ? 'primary' : ''}" id="csCols3Btn">3 Columns (Ultra-dense)</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <label class="small muted" for="csFontSizeSel"><b>Font Size:</b></label>
+            <select id="csFontSizeSel" class="input small">
+              <option value="7pt" ${currentFs === '7pt' ? 'selected' : ''}>7 pt (Ultra-compact)</option>
+              <option value="8pt" ${currentFs === '8pt' ? 'selected' : ''}>8 pt (Standard A4)</option>
+              <option value="9pt" ${currentFs === '9pt' ? 'selected' : ''}>9 pt (Comfortable)</option>
+              <option value="10pt" ${currentFs === '10pt' ? 'selected' : ''}>10 pt (Large)</option>
+            </select>
+          </div>
+
+          <div class="ctrl-group">
+            <label class="small muted"><b>Include Sections:</b></label>
+            <div class="row" style="gap:10px; flex-wrap:wrap">
+              <label class="small" style="cursor:pointer; display:flex; align-items:center; gap:4px">
+                <input type="checkbox" id="csToggleFormulas" checked> Formulas
+              </label>
+              <label class="small" style="cursor:pointer; display:flex; align-items:center; gap:4px">
+                <input type="checkbox" id="csToggleRules" checked> Rules
+              </label>
+              <label class="small" style="cursor:pointer; display:flex; align-items:center; gap:4px">
+                <input type="checkbox" id="csToggleTraps" checked> Exam Traps
+              </label>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <label class="small muted"><b>Topics:</b></label>
+            <div class="row" style="gap:8px; flex-wrap:wrap">
+              ${topicsData.map(t => `
+                <label class="small" style="cursor:pointer; display:flex; align-items:center; gap:3px" title="${esc(t.title)}">
+                  <input type="checkbox" class="cs-topic-filter" data-id="${t.id}" checked> T${t.num}
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        </div>
+
+        <div class="cheatsheet-custom-notes-toggle">
+          <details>
+            <summary class="muted"><b>+ Add Custom Personal Notes / Derivations (Markdown &amp; LaTeX)</b></summary>
+            <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px">
+              <textarea id="csCustomNotesInput" rows="3" class="input" style="font-family:var(--font-mono); font-size:0.85rem" placeholder="Type custom equations or bullet points here (e.g. $\\det(\\mathbf{A}) = \\prod \\lambda_i$ or reminders)...">${esc(customNotes)}</textarea>
+              <div class="row" style="justify-content:flex-end">
+                <button type="button" class="btn small" id="csSaveNotesBtn">Update Notes Card</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- Printable Sheet Container -->
+      <div class="cheatsheet-sheet-container ${currentCols}" id="cheatsheetContainer" style="--cs-fs: ${currentFs}">
+        <div class="cs-header-strip">
+          <div>
+            <span class="cs-title-main">Machine Learning 1 — Master Reference Sheet</span>
+            <span class="cs-title-sub">Bayes Theory • MLE/MAP • PCA • Fisher LDA &amp; SVM • GMM/EM • Regularized Regression</span>
+          </div>
+          <div class="cs-header-date">
+            <span>${c.exam_date ? `Exam: ${esc(c.exam_date)}` : "A4 Reference Sheet"} ${examLine ? `(${examLine})` : ""}</span>
+          </div>
+        </div>
+
+        ${topicsData.map(t => renderCard(t)).join("")}
+        <div id="csCustomNotesContainer">
+          ${renderCustomCard(customNotes)}
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Attach Event Handlers
+  const container = document.getElementById("cheatsheetContainer");
+  const cols2Btn = document.getElementById("csCols2Btn");
+  const cols3Btn = document.getElementById("csCols3Btn");
+  const fsSel = document.getElementById("csFontSizeSel");
+  const printBtn = document.getElementById("csPrintBtn");
+  const resetBtn = document.getElementById("csResetBtn");
+  const customNotesInput = document.getElementById("csCustomNotesInput");
+  const customNotesContainer = document.getElementById("csCustomNotesContainer");
+  const saveNotesBtn = document.getElementById("csSaveNotesBtn");
+
+  // Columns toggle
+  function setCols(cols) {
+    currentCols = cols;
+    localStorage.setItem(colsKey, cols);
+    container.classList.remove("cols-2", "cols-3");
+    container.classList.add(cols);
+    if (cols === "cols-2") {
+      cols2Btn.classList.add("primary");
+      cols3Btn.classList.remove("primary");
+    } else {
+      cols3Btn.classList.add("primary");
+      cols2Btn.classList.remove("primary");
+    }
+  }
+
+  cols2Btn.addEventListener("click", () => setCols("cols-2"));
+  cols3Btn.addEventListener("click", () => setCols("cols-3"));
+
+  // Font size selector
+  fsSel.addEventListener("change", (e) => {
+    currentFs = e.target.value;
+    localStorage.setItem(fsKey, currentFs);
+    container.style.setProperty("--cs-fs", currentFs);
+  });
+
+  // Section checkboxes
+  const tFormulas = document.getElementById("csToggleFormulas");
+  const tRules = document.getElementById("csToggleRules");
+  const tTraps = document.getElementById("csToggleTraps");
+
+  tFormulas.addEventListener("change", (e) => {
+    document.querySelectorAll(".cs-sec-formulas").forEach(el => el.style.display = e.target.checked ? "" : "none");
+  });
+  tRules.addEventListener("change", (e) => {
+    document.querySelectorAll(".cs-sec-rules").forEach(el => el.style.display = e.target.checked ? "" : "none");
+  });
+  tTraps.addEventListener("change", (e) => {
+    document.querySelectorAll(".cs-trap-sec").forEach(el => el.style.display = e.target.checked ? "" : "none");
+  });
+
+  // Topic filter checkboxes
+  document.querySelectorAll(".cs-topic-filter").forEach(cb => {
+    cb.addEventListener("change", (e) => {
+      const card = document.getElementById(`cs-topic-${cb.dataset.id}`);
+      if (card) card.style.display = e.target.checked ? "" : "none";
+    });
+  });
+
+  // Custom notes save & render
+  function updateNotes() {
+    customNotes = customNotesInput.value;
+    localStorage.setItem(notesKey, customNotes);
+    customNotesContainer.innerHTML = renderCustomCard(customNotes);
+  }
+
+  saveNotesBtn.addEventListener("click", updateNotes);
+  customNotesInput.addEventListener("input", () => {
+    clearTimeout(customNotesInput._timer);
+    customNotesInput._timer = setTimeout(updateNotes, 500);
+  });
+
+  // Print button
+  printBtn.addEventListener("click", () => {
+    window.print();
+  });
+
+  // Reset button
+  resetBtn.addEventListener("click", () => {
+    setCols("cols-2");
+    fsSel.value = "8pt";
+    container.style.setProperty("--cs-fs", "8pt");
+    tFormulas.checked = true;
+    tRules.checked = true;
+    tTraps.checked = true;
+    document.querySelectorAll(".cs-sec-formulas, .cs-sec-rules, .cs-trap-sec").forEach(el => el.style.display = "");
+    document.querySelectorAll(".cs-topic-filter").forEach(cb => {
+      cb.checked = true;
+      const card = document.getElementById(`cs-topic-${cb.dataset.id}`);
+      if (card) card.style.display = "";
+    });
+  });
 }
 
 

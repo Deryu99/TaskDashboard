@@ -3491,3 +3491,356 @@ iframe.pdf {
   background: var(--surface-2);
   border: 1px solid var(--line);
 }
+
+
+/* ================================================================
+   9. EXAM READINESS RADAR (Study Plan #/)
+   ================================================================ */
+
+.exam-readiness-card {
+  margin-bottom: 20px;
+  padding: 18px 22px;
+}
+
+.readiness-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.readiness-score-badge {
+  text-align: right;
+  padding: 6px 14px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.readiness-pct {
+  font-size: 1.6rem;
+  font-weight: 800;
+  color: var(--accent);
+  display: block;
+  line-height: 1.1;
+}
+
+.readiness-lbl {
+  font-size: 0.725rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.readiness-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.readiness-topic-item {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.readiness-topic-hdr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.readiness-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.readiness-val {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.readiness-bar-track {
+  height: 6px;
+  background: var(--surface);
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.readiness-bar-fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.3s ease;
+}
+
+.readiness-sub {
+  font-size: 0.75rem;
+}
+
+.readiness-recommendation {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  margin-top: 14px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  border: 1px solid rgba(2, 132, 199, 0.25);
+  font-size: 0.875rem;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+
+/* ================================================================
+   10. A4 EXAM CHEAT-SHEET / SPICKZETTEL (#/cheatsheet)
+   ================================================================ */
+
+.cheatsheet-page {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-bottom: 60px;
+}
+
+.cheatsheet-toolbar {
+  padding: 18px 20px;
+  margin-bottom: 20px;
+}
+
+.cheatsheet-toolbar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cheatsheet-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.cheatsheet-controls-grid .ctrl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cheatsheet-custom-notes-toggle {
+  padding-top: 10px;
+}
+
+.cheatsheet-custom-notes-toggle details summary {
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.9rem;
+}
+
+/* Printable Document Layout */
+.cheatsheet-sheet-container {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 18px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.05);
+}
+
+.cheatsheet-sheet-container.cols-2 {
+  column-count: 2;
+  column-gap: 16px;
+}
+
+.cheatsheet-sheet-container.cols-3 {
+  column-count: 3;
+  column-gap: 12px;
+}
+
+.cs-header-strip {
+  column-span: all;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  border-bottom: 2px solid var(--line);
+  padding-bottom: 6px;
+  margin-bottom: 12px;
+}
+
+.cs-title-main {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--ink);
+  display: block;
+}
+
+.cs-title-sub {
+  font-size: 0.775rem;
+  color: var(--muted);
+}
+
+.cs-header-date {
+  font-size: 0.775rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.cs-card {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  font-size: var(--cs-fs, 8pt);
+  line-height: 1.45;
+}
+
+.cs-card.custom-notes-card {
+  background: rgba(2, 132, 199, 0.05);
+  border-color: rgba(2, 132, 199, 0.3);
+}
+
+.cs-card-hdr {
+  font-size: calc(var(--cs-fs, 8pt) * 1.15);
+  font-weight: 700;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.cs-card-hdr.t1 { color: #0284c7; }
+.cs-card-hdr.t2 { color: #059669; }
+.cs-card-hdr.t3 { color: #d97706; }
+.cs-card-hdr.t4 { color: #dc2626; }
+.cs-card-hdr.t5 { color: #7c3aed; }
+.cs-card-hdr.t6 { color: #2563eb; }
+
+.cs-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cs-sec {
+  margin-bottom: 2px;
+}
+
+.cs-sec .katex-display-wrap {
+  margin: 3px 0 !important;
+  padding: 2px !important;
+}
+
+.cs-trap-sec {
+  background: rgba(217, 119, 6, 0.08);
+  border-left: 3px solid #d97706;
+  padding: 4px 6px;
+  margin-top: 4px;
+  border-radius: 2px;
+  font-size: calc(var(--cs-fs, 8pt) * 0.95);
+}
+
+/* ================================================================
+   PRINT OPTIMIZATIONS (@media print)
+   ================================================================ */
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 6mm 8mm;
+  }
+
+  body, html {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 8pt !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  header.top,
+  .no-print,
+  .assistant-drawer,
+  .resizer,
+  #shortcutsModal,
+  .skip,
+  .copy-formula-btn {
+    display: none !important;
+  }
+
+  main#app, .page, .cheatsheet-page {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .cheatsheet-sheet-container {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  .cheatsheet-sheet-container.cols-2 {
+    column-count: 2 !important;
+    column-gap: 12px !important;
+  }
+
+  .cheatsheet-sheet-container.cols-3 {
+    column-count: 3 !important;
+    column-gap: 8px !important;
+  }
+
+  .cs-card {
+    border: 1px solid #777 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    margin-bottom: 6px !important;
+    padding: 5px 7px !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .cs-card-hdr {
+    color: #000000 !important;
+    border-bottom: 1px solid #aaa !important;
+  }
+
+  .cs-trap-sec {
+    background: #f4f4f4 !important;
+    border-left: 2px solid #333 !important;
+    color: #000000 !important;
+  }
+
+  .cs-header-strip {
+    border-bottom: 2px solid #000 !important;
+  }
+
+  .cs-title-main {
+    color: #000000 !important;
+  }
+
+  .katex {
+    font-size: 1em !important;
+  }
+}
