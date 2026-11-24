@@ -55,6 +55,15 @@
     <span class="assistant-icon" aria-hidden="true">✦</span>
     <span class="assistant-label">AI Tutor</span>
   </button>
+  <button class="study-timer-btn" id="studyTimerBtn" type="button" aria-label="Study Pomodoro timer" title="Click to start/pause 25m focus timer (Shift+click to reset)">
+    <span aria-hidden="true">⏱</span>
+    <span id="studyTimerVal">25:00</span>
+  </button>
+  <button class="cmd-palette-btn" id="cmdPaletteBtn" type="button" aria-label="Command palette" title="Quick jump to any topic, exercise, PDF, or view (Ctrl+K)">
+    <span aria-hidden="true">⌘</span>
+    <span class="cmd-palette-label">Jump</span>
+    <kbd class="cmd-kbd">Ctrl+K</kbd>
+  </button>
   <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
     <span class="theme-icon" id="themeIcon">☀️</span>
     <span class="theme-label" id="themeLabel">Theme</span>
@@ -97,12 +106,28 @@
       <div class="shortcuts-group">
         <h3>General & Navigation</h3>
         <div class="shortcut-item"><kbd>/</kbd><span>Focus search bar</span></div>
+        <div class="shortcut-item"><kbd>Ctrl</kbd>+<kbd>K</kbd><span>Open Command Palette (Quick Jump)</span></div>
         <div class="shortcut-item"><kbd>Ctrl</kbd>+<kbd>J</kbd><span>Toggle AI Course Tutor</span></div>
         <div class="shortcut-item"><kbd>Ctrl</kbd>+<kbd>Enter</kbd><span>Run Python in Scratchpad / code editor</span></div>
         <div class="shortcut-item"><kbd>f</kbd><span>Toggle PDF width (Full / Fit) in Materials</span></div>
         <div class="shortcut-item"><kbd>?</kbd><span>Show / hide this shortcuts cheat sheet</span></div>
         <div class="shortcut-item"><kbd>Esc</kbd><span>Close dialogs, menus, and drawers</span></div>
       </div>
+    </div>
+  </div>
+</div>
+<div class="modal-backdrop" id="cmdPaletteModal" style="display:none" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div class="modal-card cmd-palette-card">
+    <div class="cmd-palette-input-wrap">
+      <span class="cmd-palette-icon" aria-hidden="true">⌘</span>
+      <input type="text" id="cmdPaletteInput" class="cmd-palette-input" placeholder="Jump to topic, exercise (e.g. 1.1), PDF, or view…" autocomplete="off" spellcheck="false">
+      <button type="button" class="icon-btn" id="cmdPaletteClose" aria-label="Close command palette">✕</button>
+    </div>
+    <div class="cmd-palette-list" id="cmdPaletteList" role="listbox"></div>
+    <div class="cmd-palette-foot muted small">
+      <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+      <span><kbd>Enter</kbd> Open</span>
+      <span><kbd>Esc</kbd> Close</span>
     </div>
   </div>
 </div>

@@ -1270,7 +1270,7 @@ def api_progress(q) -> dict:
     """Read progress and spaced repetition schedule."""
     pf = get_progress_file()
     if not pf or not pf.is_file():
-        return {"solved": [], "reviews": {}, "flashcards": {}, "mistakes": {}, "updated_at": None}
+        return {"solved": [], "reviews": {}, "flashcards": {}, "mistakes": {}, "mock_exams": [], "updated_at": None}
     try:
         data = json.loads(pf.read_text(encoding="utf-8"))
         return {
@@ -1278,10 +1278,11 @@ def api_progress(q) -> dict:
             "reviews": data.get("reviews") or {},
             "flashcards": data.get("flashcards") or {},
             "mistakes": data.get("mistakes") or {},
+            "mock_exams": data.get("mock_exams") or [],
             "updated_at": data.get("updated_at")
         }
     except Exception:
-        return {"solved": [], "reviews": {}, "flashcards": {}, "mistakes": {}, "updated_at": None}
+        return {"solved": [], "reviews": {}, "flashcards": {}, "mistakes": {}, "mock_exams": [], "updated_at": None}
 
 
 def save_progress(data: dict) -> tuple[int, dict]:
@@ -1336,6 +1337,22 @@ def save_progress(data: dict) -> tuple[int, dict]:
         else:
             merged_mistakes[k] = v
 
+    exams_by_id = {}
+    for item in (existing.get("mock_exams") or []):
+        if isinstance(item, dict) and item.get("id"):
+            exams_by_id[item["id"]] = item
+    for item in (data.get("mock_exams") or []):
+        if isinstance(item, dict) and item.get("id"):
+            eid = item["id"]
+            old_item = exams_by_id.get(eid)
+            if not old_item or (item.get("updated_at") or "") >= (old_item.get("updated_at") or ""):
+                exams_by_id[eid] = item
+    merged_exams = sorted(
+        exams_by_id.values(),
+        key=lambda x: x.get("submitted_at") or x.get("started_at") or "",
+        reverse=True,
+    )[:50]
+
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     payload = {
         "version": 1,
@@ -1345,6 +1362,7 @@ def save_progress(data: dict) -> tuple[int, dict]:
         "reviews": merged_reviews,
         "flashcards": merged_flashcards,
         "mistakes": merged_mistakes,
+        "mock_exams": merged_exams,
     }
 
     try:

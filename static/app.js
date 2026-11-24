@@ -1215,18 +1215,227 @@ function toggleShortcutsModal(open) {
   }
 }
 
+let cmdPaletteItemsCache = null;
+let cmdPaletteActiveIdx = 0;
+
+async function buildCommandPaletteItems() {
+  const items = [
+    { kind: "View", title: "Study Plan & Overview", sub: "#/", href: "#/", keys: "home overview plan radar" },
+    { kind: "View", title: "Practice Exercises", sub: "#/practice", href: "#/practice", keys: "practice solve hints" },
+    { kind: "View", title: "Mock Exam Simulator", sub: "#/mock", href: "#/mock", keys: "mock exam quiz timer past" },
+    { kind: "View", title: "Flashcards (Active Recall)", sub: "#/flashcards", href: "#/flashcards", keys: "flashcards spaced repetition" },
+    { kind: "View", title: "Fehlerheft (Mistake Log)", sub: "#/mistakes", href: "#/mistakes", keys: "mistakes fehlerheft stumble log" },
+    { kind: "View", title: "A4 Exam Cheat-Sheet", sub: "#/cheatsheet", href: "#/cheatsheet", keys: "cheatsheet print summary a4" },
+    { kind: "View", title: "Formula & Notation Hub", sub: "#/formulas", href: "#/formulas", keys: "formulas notation katex symbols" },
+    { kind: "View", title: "2D Decision Boundary Playground", sub: "#/playground", href: "#/playground", keys: "playground svm lda qda knn pca" },
+    { kind: "View", title: "Materials & PDF Reader", sub: "#/materials", href: "#/materials", keys: "materials pdf slides sheets" },
+    { kind: "View", title: "Lesson Notes & Docs", sub: "#/docs", href: "#/docs", keys: "docs notes markdown" },
+    { kind: "View", title: "File Browser", sub: "#/files", href: "#/files", keys: "files tree" },
+    { kind: "View", title: "Settings & Paths", sub: "#/settings", href: "#/settings", keys: "settings config paths" }
+  ];
+  try {
+    if (MOD && MOD.type === "course") {
+      const c = await api("course");
+      for (const t of c.topics || []) {
+        items.push({
+          kind: `Topic ${t.id}`,
+          title: t.title,
+          sub: `#/practice/${t.id}`,
+          href: `#/practice/${enc(t.id)}`,
+          keys: `topic ${t.id} ${t.title} ${t.goal || ""}`
+        });
+        for (const e of t.exercises?.items || []) {
+          items.push({
+            kind: `Ex ${e.num}`,
+            title: e.title,
+            sub: `Topic ${t.id}: ${t.title}`,
+            href: `#/practice/${enc(t.id)}/${enc(e.num)}`,
+            keys: `${t.id}:${e.num} ${e.num} ${e.title} ${t.title}`
+          });
+        }
+      }
+      for (const m of c.materials || []) {
+        items.push({
+          kind: "PDF",
+          title: m.title || m.name,
+          sub: m.path,
+          href: `#/materials/${m.path}`,
+          keys: `pdf material ${m.title || ""} ${m.name || ""} ${m.path}`
+        });
+      }
+    }
+  } catch (_) {}
+  cmdPaletteItemsCache = items;
+  return items;
+}
+
+async function toggleCommandPalette(open) {
+  const modal = document.getElementById("cmdPaletteModal");
+  const input = document.getElementById("cmdPaletteInput");
+  const listEl = document.getElementById("cmdPaletteList");
+  if (!modal || !input || !listEl) return;
+  const isHidden = modal.style.display === "none";
+  const shouldOpen = open !== undefined ? open : isHidden;
+  modal.style.display = shouldOpen ? "flex" : "none";
+  if (!shouldOpen) return;
+
+  input.value = "";
+  cmdPaletteActiveIdx = 0;
+  listEl.innerHTML = `<div class="muted small" style="padding:14px">Loading index…</div>`;
+  input.focus();
+
+  const items = cmdPaletteItemsCache || await buildCommandPaletteItems();
+  const renderList = () => {
+    const q = input.value.trim().toLowerCase();
+    const terms = q ? q.split(/\s+/) : [];
+    const matched = (terms.length
+      ? items.filter(it => {
+          const hay = `${it.kind} ${it.title} ${it.sub} ${it.keys}`.toLowerCase();
+          return terms.every(t => hay.includes(t));
+        })
+      : items
+    ).slice(0, 24);
+
+    if (cmdPaletteActiveIdx >= matched.length) cmdPaletteActiveIdx = Math.max(0, matched.length - 1);
+    if (!matched.length) {
+      listEl.innerHTML = `<div class="muted small" style="padding:14px">No matching topics, exercises, PDFs, or views.</div>`;
+      return;
+    }
+    listEl.innerHTML = matched.map((it, i) => `
+      <a class="cmd-palette-item ${i === cmdPaletteActiveIdx ? "is-active" : ""}" href="${it.href}" data-idx="${i}" role="option" aria-selected="${i === cmdPaletteActiveIdx}">
+        <span class="badge cmd-kind">${esc(it.kind)}</span>
+        <span class="cmd-title">${esc(it.title)}</span>
+        <span class="sp"></span>
+        <span class="muted small cmd-sub">${esc(it.sub)}</span>
+      </a>
+    `).join("");
+    listEl.querySelectorAll(".cmd-palette-item").forEach(el => {
+      el.addEventListener("click", () => toggleCommandPalette(false));
+    });
+  };
+
+  input.oninput = () => { cmdPaletteActiveIdx = 0; renderList(); };
+  input.onkeydown = (e) => {
+    const opts = listEl.querySelectorAll(".cmd-palette-item");
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (opts.length) { cmdPaletteActiveIdx = (cmdPaletteActiveIdx + 1) % opts.length; renderList(); opts[cmdPaletteActiveIdx]?.scrollIntoView({ block: "nearest" }); }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (opts.length) { cmdPaletteActiveIdx = (cmdPaletteActiveIdx - 1 + opts.length) % opts.length; renderList(); opts[cmdPaletteActiveIdx]?.scrollIntoView({ block: "nearest" }); }
+    } else if (e.key === "Enter") {
+      const active = opts[cmdPaletteActiveIdx];
+      if (active) {
+        e.preventDefault();
+        location.hash = active.getAttribute("href");
+        toggleCommandPalette(false);
+      }
+    }
+  };
+  renderList();
+}
+
+function initStudyTimer() {
+  const btn = document.getElementById("studyTimerBtn");
+  const valEl = document.getElementById("studyTimerVal");
+  if (!btn || !valEl) return;
+
+  const POMO_SEC = 25 * 60;
+  const logKey = "taskdashboard:study_log";
+  let remaining = POMO_SEC;
+  let running = false;
+  let iv = null;
+
+  const todayStr = () => new Date().toISOString().slice(0, 10);
+  const getTodayMins = () => {
+    try {
+      const log = JSON.parse(localStorage.getItem(logKey) || "{}");
+      return log[todayStr()] || 0;
+    } catch (_) { return 0; }
+  };
+  const addFocusedMinute = () => {
+    try {
+      const log = JSON.parse(localStorage.getItem(logKey) || "{}");
+      const d = todayStr();
+      log[d] = (log[d] || 0) + 1;
+      localStorage.setItem(logKey, JSON.stringify(log));
+    } catch (_) {}
+  };
+
+  const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const render = () => {
+    valEl.textContent = fmt(remaining);
+    btn.classList.toggle("is-running", running);
+    const minsToday = getTodayMins();
+    btn.title = `${running ? "Pause" : "Start"} 25m focus timer (Shift+click to reset) · Focused today: ${minsToday} min`;
+  };
+
+  let elapsedTick = 0;
+  const tick = () => {
+    if (remaining > 0) {
+      remaining -= 1;
+      elapsedTick += 1;
+      if (elapsedTick % 60 === 0) addFocusedMinute();
+      render();
+    } else {
+      running = false;
+      clearInterval(iv);
+      iv = null;
+      btn.classList.add("is-done");
+      render();
+      setTimeout(() => btn.classList.remove("is-done"), 4000);
+    }
+  };
+
+  btn.addEventListener("click", (e) => {
+    if (e.shiftKey) {
+      running = false;
+      clearInterval(iv);
+      iv = null;
+      remaining = POMO_SEC;
+      elapsedTick = 0;
+      render();
+      return;
+    }
+    running = !running;
+    if (running) {
+      iv = setInterval(tick, 1000);
+    } else {
+      clearInterval(iv);
+      iv = null;
+    }
+    render();
+  });
+  render();
+}
+
 function initKeyboardShortcuts() {
   const toggleBtn = document.getElementById("shortcutsToggle");
   const closeBtn = document.getElementById("shortcutsClose");
   const modal = document.getElementById("shortcutsModal");
+  const cmdBtn = document.getElementById("cmdPaletteBtn");
+  const cmdClose = document.getElementById("cmdPaletteClose");
+  const cmdModal = document.getElementById("cmdPaletteModal");
 
   toggleBtn?.addEventListener("click", () => toggleShortcutsModal());
   closeBtn?.addEventListener("click", () => toggleShortcutsModal(false));
   modal?.addEventListener("click", (e) => {
     if (e.target === modal) toggleShortcutsModal(false);
   });
+  cmdBtn?.addEventListener("click", () => toggleCommandPalette(true));
+  cmdClose?.addEventListener("click", () => toggleCommandPalette(false));
+  cmdModal?.addEventListener("click", (e) => {
+    if (e.target === cmdModal) toggleCommandPalette(false);
+  });
+  initStudyTimer();
 
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+
     const target = e.target;
     const isEditing = target && (
       target.tagName === "INPUT" ||
@@ -1237,6 +1446,11 @@ function initKeyboardShortcuts() {
 
     // Escape always works to close modals and drawers
     if (e.key === "Escape") {
+      if (cmdModal && cmdModal.style.display !== "none") {
+        e.preventDefault();
+        toggleCommandPalette(false);
+        return;
+      }
       if (modal && modal.style.display !== "none") {
         e.preventDefault();
         toggleShortcutsModal(false);
@@ -2377,7 +2591,8 @@ let PROGRESS = {
   solved: new Set(),
   reviews: {},
   flashcards: {},
-  mistakes: {}
+  mistakes: {},
+  mock_exams: []
 };
 
 const progressKey = () => `taskdashboard:${MOD?.id || "default"}:progress`;
@@ -2392,6 +2607,7 @@ function initProgressFromCache() {
       PROGRESS.reviews = data.reviews || {};
       PROGRESS.flashcards = data.flashcards || {};
       PROGRESS.mistakes = data.mistakes || {};
+      PROGRESS.mock_exams = Array.isArray(data.mock_exams) ? data.mock_exams : [];
     } else {
       const legacy = localStorage.getItem(solvedKey());
       if (legacy) PROGRESS.solved = new Set(JSON.parse(legacy) || []);
@@ -2409,6 +2625,7 @@ async function fetchAndSyncProgress() {
       const serverReviews = data.reviews || {};
       const serverFlashcards = data.flashcards || {};
       const serverMistakes = data.mistakes || {};
+      const serverExams = Array.isArray(data.mock_exams) ? data.mock_exams : [];
       let changed = false;
 
       PROGRESS.solved.forEach(k => {
@@ -2445,10 +2662,25 @@ async function fetchAndSyncProgress() {
         }
       });
 
+      const examsById = new Map();
+      serverExams.forEach(ex => { if (ex && ex.id) examsById.set(ex.id, ex); });
+      (PROGRESS.mock_exams || []).forEach(localEx => {
+        if (!localEx || !localEx.id) return;
+        const serverEx = examsById.get(localEx.id);
+        if (!serverEx || (localEx.updated_at && localEx.updated_at > (serverEx.updated_at || ""))) {
+          examsById.set(localEx.id, localEx);
+          changed = true;
+        }
+      });
+      const mergedExams = [...examsById.values()].sort((a, b) =>
+        (b.submitted_at || b.started_at || "").localeCompare(a.submitted_at || a.started_at || "")
+      );
+
       PROGRESS.solved = serverSolved;
       PROGRESS.reviews = serverReviews;
       PROGRESS.flashcards = serverFlashcards;
       PROGRESS.mistakes = serverMistakes;
+      PROGRESS.mock_exams = mergedExams;
       saveProgressToLocal();
 
       if (changed) {
@@ -2457,7 +2689,8 @@ async function fetchAndSyncProgress() {
           solved: [...PROGRESS.solved],
           reviews: PROGRESS.reviews,
           flashcards: PROGRESS.flashcards,
-          mistakes: PROGRESS.mistakes
+          mistakes: PROGRESS.mistakes,
+          mock_exams: PROGRESS.mock_exams
         });
       }
     }
@@ -2470,10 +2703,47 @@ function saveProgressToLocal() {
       solved: [...PROGRESS.solved],
       reviews: PROGRESS.reviews,
       flashcards: PROGRESS.flashcards,
-      mistakes: PROGRESS.mistakes
+      mistakes: PROGRESS.mistakes,
+      mock_exams: PROGRESS.mock_exams
     }));
     localStorage.setItem(solvedKey(), JSON.stringify([...PROGRESS.solved]));
   } catch (e) {}
+}
+
+function saveMockExamResult(session) {
+  if (!session || !session.id || !session.questions) return;
+  const totalScore = session.questions.reduce((sum, _, idx) => sum + (Number(session.grades?.[idx]) || 0), 0);
+  const maxScore = session.questions.length * 10;
+  const record = {
+    id: session.id,
+    title: session.title || "Mock Exam",
+    preset: session.preset || "custom",
+    started_at: new Date(session.startedAt || Date.now()).toISOString(),
+    submitted_at: new Date(session.submittedAt || Date.now()).toISOString(),
+    updated_at: new Date().toISOString(),
+    duration_sec: session.totalSec || 0,
+    time_taken_sec: Math.max(0, (session.totalSec || 0) - Math.max(0, session.remainingSec || 0)),
+    question_count: session.questions.length,
+    answered_count: Object.keys(session.answers || {}).filter(k => (session.answers[k] || "").trim()).length,
+    topics: [...new Set(session.questions.map(q => String(q.topic)))],
+    questions: session.questions.map((q, idx) => ({
+      key: `${q.topic}:${q.num}`,
+      topic: String(q.topic),
+      num: q.num,
+      title: q.title,
+      score: Number(session.grades?.[idx] || 0)
+    })),
+    total_score: totalScore,
+    max_score: maxScore
+  };
+  const list = Array.isArray(PROGRESS.mock_exams) ? [...PROGRESS.mock_exams] : [];
+  const idx = list.findIndex(x => x && x.id === record.id);
+  if (idx >= 0) list[idx] = record;
+  else list.unshift(record);
+  list.sort((a, b) => (b.submitted_at || b.started_at || "").localeCompare(a.submitted_at || a.started_at || ""));
+  PROGRESS.mock_exams = list.slice(0, 50);
+  saveProgressToLocal();
+  postProgressToServer({ action: "mock_exam", mock_exams: [record] });
 }
 
 function saveFlashcardReview(cardId, rating) {
@@ -3145,6 +3415,19 @@ async function viewPractice(rest, q) {
     topic_title: topic.title
   };
 
+  const peekPdfs = [];
+  const seenPeek = new Set();
+  const addPeekPdf = (label, path, page) => {
+    if (!path || !/\.pdf$/i.test(path)) return;
+    const k = `${path}#${page || ""}`;
+    if (seenPeek.has(k)) return;
+    seenPeek.add(k);
+    peekPdfs.push({ label, path, page: page || null });
+  };
+  if (src && src.path) addPeekPdf(`${src.label || "Source PDF"}${src.page ? ` (p. ${src.page})` : ""}`, src.path, src.page);
+  if (topic.lecture && topic.lecture.path) addPeekPdf(`Lecture slides: ${topic.title}`, topic.lecture.path, null);
+  related.forEach(r => { if (r && r.path) addPeekPdf(`${r.title || r.path}${r.page ? ` (p. ${r.page})` : ""}`, r.path, r.page); });
+
   const getMetaHtml = () => {
     const isSolved = loadSolved().has(key);
     const curRev = PROGRESS.reviews[key];
@@ -3157,13 +3440,48 @@ async function viewPractice(rest, q) {
     }
     const dueBadge = isDue ? `<span class="badge pill-warn sr-due-badge" title="Due for spaced repetition review today">⏰ Due for review</span>` : "";
     const solvedBadge = isSolved ? `<span class="solved-mark">✓ Solved</span>` : "";
-    return `${meta}${solvedBadge}${dueBadge}${revBadge}`;
+    const peekBtn = peekPdfs.length ? `<button type="button" class="btn quiet small peek-pdf-toggle" id="peekPdfBtn" aria-expanded="false" aria-controls="peekPdfDrawer" title="View source or lecture PDF inline without leaving Practice">📄 Peek PDF</button>` : "";
+    return `${meta}${solvedBadge}${dueBadge}${revBadge}${peekBtn ? `<span class="sp"></span>${peekBtn}` : ""}`;
   };
+
+  const pdfDarkInit = loadPref("taskdashboard:pdf_dark", false);
+  const peekDrawerHtml = peekPdfs.length ? `
+    <section class="peek-pdf-drawer card" id="peekPdfDrawer" hidden>
+      <div class="peek-pdf-head">
+        <span class="peek-pdf-label">📄 <b>Peek PDF</b></span>
+        ${peekPdfs.length > 1
+          ? `<select id="peekPdfSelect" class="peek-pdf-select" aria-label="Select PDF to peek">${peekPdfs.map((p, i) => `<option value="${i}">${esc(p.label)}</option>`).join("")}</select>`
+          : `<span class="muted small">${esc(peekPdfs[0].label)}</span>`}
+        <span class="sp"></span>
+        <button type="button" class="btn quiet small ${pdfDarkInit ? "on" : ""}" id="peekPdfDarkToggle" aria-pressed="${pdfDarkInit}" title="Invert PDF colors for dark reading">${pdfDarkInit ? "☀️ Light PDF" : "🌙 Dark PDF"}</button>
+        <a class="btn quiet small" id="peekPdfOpenLink" href="${pdfHref(peekPdfs[0].path, peekPdfs[0].page)}">Open in Materials ↗</a>
+        <button type="button" class="btn quiet small" id="peekPdfCloseBtn" aria-label="Close Peek PDF">✕</button>
+      </div>
+      <iframe id="peekPdfFrame" class="peek-pdf-frame ${pdfDarkInit ? "pdf-dark" : ""}" title="Peek PDF preview"></iframe>
+    </section>
+  ` : "";
+
+  const pyCheckKey = `taskdashboard:pycheck:${MOD.id}:${topic.id}:${ex.num}`;
+  const pyCheckDefault = `import numpy as np\n\n# Quick numerical check for ${ex.num}: ${ex.title}\n`;
+  let pyCheckCode = loadPref(pyCheckKey, pyCheckDefault);
 
   $app.innerHTML = shell(`
     <div class="ex-head"><h1 id="exTitle"><span class="exnum">${esc(ex.num)}</span>${esc(ex.title)}</h1></div>
     <div class="ex-meta" id="exMeta">${getMetaHtml()}</div>
+    ${peekDrawerHtml}
     <div id="taskArea"></div>
+    <section class="py-check-box card" id="pyCheckBox" hidden>
+      <div class="py-runner-bar">
+        <span class="py-runner-lang">🐍 Python Numerical Check</span>
+        <span class="py-runner-status" id="pyCheckStatus" aria-live="polite"></span>
+        <span class="sp"></span>
+        <button type="button" class="py-btn py-run-btn" id="pyCheckRunBtn" title="Run in browser Python (Ctrl+Enter)">▶ Run</button>
+        <button type="button" class="py-btn py-reset-btn" id="pyCheckResetBtn" title="Reset starter snippet">↺ Reset</button>
+        <button type="button" class="py-btn" id="pyCheckCloseBtn" aria-label="Close Python Check">✕</button>
+      </div>
+      <textarea id="pyCheckEditor" class="py-runner-editor" rows="5" spellcheck="false" aria-label="Python numerical check editor">${esc(pyCheckCode)}</textarea>
+      <div id="pyCheckOut" class="py-runner-out" hidden></div>
+    </section>
     ${related.length ? `<section class="related" aria-labelledby="relTitle"><h2 id="relTitle">Stuck? Look here before the hints</h2>${relatedList(related)}</section>` : ""}
     <div id="revealed" aria-live="polite"></div>
     <div class="actions" id="actions"></div>`);
@@ -3385,13 +3703,16 @@ Please evaluate my reasoning:
       if (after.length) primary += `<button class="btn quiet" id="answerBtn" title="Shows the solution so you can compare it with your answer">Check my answer (s)</button>`;
     }
     const isMistake = Boolean(PROGRESS.mistakes[key]);
-    const mistakeBtn = `<button type="button" class="btn quiet ${isMistake ? "is-flagged" : ""}" id="toggleMistakeBtn" title="${isMistake ? "Remove from Fehlerheft (Mistake Log)" : "Flag as a stumbling block in your Fehlerheft"}">${isMistake ? "🚩 In Fehlerheft" : "⚐ Flag Fehlerheft"}</button>`;
-    document.getElementById("actions").innerHTML = `${primary}${mistakeBtn}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task (Ctrl+J)">✦ Ask AI Tutor</button><span class="pager">
+    const mistakeBtn = `<button type="button" class="btn quiet ${isMistake ? "is-flagged" : ""}" id="toggleMistakeBtn" title="${isMistake ? "Remove from Fehlerheft (Mistake Log)" : "1-click log to Fehlerheft"}">${isMistake ? "🚩 In Fehlerheft" : "⚐ Flag Fehlerheft"}</button>${isMistake ? `<a href="#/mistakes" class="btn quiet small" title="Open Fehlerheft">📓 View</a>` : ""}`;
+    const pyCheckToggle = `<button type="button" class="btn quiet" id="pyCheckBtn" title="Open inline Pyodide Python numerical check">🐍 Python Check</button>`;
+    document.getElementById("actions").innerHTML = `${primary}${mistakeBtn}${pyCheckToggle}<button type="button" class="btn assistant-ask-btn" id="askAssistantBtn" title="Ask local AI Tutor about this task (Ctrl+J)">✦ Ask AI Tutor</button><span class="pager">
       ${prev ? `<a class="btn" href="${go(prev)}" aria-label="Previous exercise, ${esc(prev.num)}">Previous (k)</a>` : ""}
       ${nxt ? `<a class="btn" href="${go(nxt)}" aria-label="Next exercise, ${esc(nxt.num)}">Next (j)</a>` : ""}</span>`;
 
     const metaEl = document.getElementById("exMeta");
     if (metaEl) metaEl.innerHTML = getMetaHtml();
+    wirePeekPdf();
+    wirePyCheck();
 
     const focusLast = (sel) => {
       const el = [...document.querySelectorAll(sel)].pop();
@@ -3402,7 +3723,13 @@ Please evaluate my reasoning:
       if (PROGRESS.mistakes[key]) {
         removeMistake(key);
       } else {
-        recordMistake(key, { topic: topic.id, title: ex.title, reason: "Flagged during practice" });
+        const note = (draftReasoning || "").trim();
+        recordMistake(key, {
+          topic: topic.id,
+          title: ex.title,
+          reason: "Flagged during practice",
+          reflection: note ? `My thought process:\n${note.slice(0, 400)}` : ""
+        });
       }
       draw();
     });
@@ -3434,6 +3761,93 @@ Please evaluate my reasoning:
     }
     const metaEl = document.getElementById("exMeta");
     if (metaEl) metaEl.innerHTML = getMetaHtml();
+  }
+  function wirePyCheck() {
+    const btn = document.getElementById("pyCheckBtn");
+    const box = document.getElementById("pyCheckBox");
+    const editor = document.getElementById("pyCheckEditor");
+    const runBtn = document.getElementById("pyCheckRunBtn");
+    const resetBtn = document.getElementById("pyCheckResetBtn");
+    const closeBtn = document.getElementById("pyCheckCloseBtn");
+    const outEl = document.getElementById("pyCheckOut");
+    const statusEl = document.getElementById("pyCheckStatus");
+    if (!btn || !box || !editor) return;
+
+    const runCode = async () => {
+      if (!runBtn) return;
+      runBtn.disabled = true;
+      runBtn.textContent = "⏳ Running…";
+      if (statusEl) statusEl.textContent = "Running in Pyodide…";
+      const res = await PY_WORKER.run(editor.value);
+      renderPyOutput(outEl, res);
+      runBtn.disabled = false;
+      runBtn.textContent = "▶ Run";
+      if (statusEl) statusEl.textContent = res.ok ? `✓ ${res.durationMs} ms` : "✕ Error";
+    };
+
+    btn.onclick = () => {
+      box.hidden = !box.hidden;
+      btn.classList.toggle("on", !box.hidden);
+      if (!box.hidden) editor.focus();
+    };
+    if (closeBtn) closeBtn.onclick = () => { box.hidden = true; btn.classList.remove("on"); };
+    if (resetBtn) resetBtn.onclick = () => { editor.value = pyCheckDefault; savePref(pyCheckKey, pyCheckDefault); };
+    if (runBtn) runBtn.onclick = runCode;
+    editor.oninput = () => savePref(pyCheckKey, editor.value);
+    editor.onkeydown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        runCode();
+      }
+    };
+  }
+  function wirePeekPdf() {
+    if (!peekPdfs.length) return;
+    const btn = document.getElementById("peekPdfBtn");
+    const drawer = document.getElementById("peekPdfDrawer");
+    const frame = document.getElementById("peekPdfFrame");
+    const sel = document.getElementById("peekPdfSelect");
+    const openLink = document.getElementById("peekPdfOpenLink");
+    const closeBtn = document.getElementById("peekPdfCloseBtn");
+    const darkBtn = document.getElementById("peekPdfDarkToggle");
+    if (!btn || !drawer || !frame) return;
+
+    const loadIdx = (i) => {
+      const item = peekPdfs[i] || peekPdfs[0];
+      const rawUrl = `raw/${item.path}${item.page ? `#page=${enc(item.page)}` : ""}`;
+      if (frame.getAttribute("src") !== rawUrl) frame.setAttribute("src", rawUrl);
+      if (openLink) openLink.setAttribute("href", pdfHref(item.path, item.page));
+    };
+
+    const setOpen = (open) => {
+      drawer.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+      btn.classList.toggle("on", open);
+      btn.textContent = open ? "📄 Hide PDF" : "📄 Peek PDF";
+      if (open) {
+        const idx = sel ? parseInt(sel.value, 10) || 0 : 0;
+        loadIdx(idx);
+      }
+    };
+
+    const isOpen = !drawer.hidden;
+    btn.setAttribute("aria-expanded", String(isOpen));
+    btn.classList.toggle("on", isOpen);
+    btn.textContent = isOpen ? "📄 Hide PDF" : "📄 Peek PDF";
+
+    btn.onclick = () => setOpen(drawer.hidden);
+    if (closeBtn) closeBtn.onclick = () => setOpen(false);
+    if (sel) sel.onchange = () => { if (!drawer.hidden) loadIdx(parseInt(sel.value, 10) || 0); };
+    if (darkBtn) {
+      darkBtn.onclick = () => {
+        const isDark = !frame.classList.contains("pdf-dark");
+        frame.classList.toggle("pdf-dark", isDark);
+        savePref("taskdashboard:pdf_dark", isDark);
+        darkBtn.classList.toggle("on", isDark);
+        darkBtn.setAttribute("aria-pressed", String(isDark));
+        darkBtn.textContent = isDark ? "☀️ Light PDF" : "🌙 Dark PDF";
+      };
+    }
   }
   draw();
   wireRail(topic);
@@ -6558,6 +6972,7 @@ function saveActiveExamSession(session) {
 
 async function viewMockExam(rest, q = {}) {
   document.title = "Mock Exam Simulator – TaskDashboard";
+  await fetchAndSyncProgress();
   const course = await api("course");
   const allExercises = [];
   for (const t of course.topics || []) {
@@ -6683,6 +7098,82 @@ async function viewMockExam(rest, q = {}) {
             <li><b>AI Grading:</b> Upon submission, your local AI Tutor evaluates your derivations and points out missed exam traps.</li>
           </ul>
         </div>
+
+        ${(() => {
+          const hist = PROGRESS.mock_exams || [];
+          if (!hist.length) {
+            return `
+              <div class="card mock-history-card" style="margin-top:20px">
+                <div class="row">
+                  <h3 style="margin:0">📊 Mock Exam History</h3>
+                  <span class="sp"></span>
+                  <span class="muted small">No completed mock exams yet</span>
+                </div>
+                <p class="muted small" style="margin:8px 0 0">Complete any preset above to track your score trend, time per exam, and topic weak spots.</p>
+              </div>
+            `;
+          }
+          const pcts = hist.map(h => h.max_score ? Math.round((h.total_score / h.max_score) * 100) : 0);
+          const avgPct = Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length);
+          const bestPct = Math.max(...pcts);
+          const totalQs = hist.reduce((a, h) => a + (h.question_count || 0), 0);
+          const recentForChart = [...hist].slice(0, 12).reverse();
+          return `
+            <div class="card mock-history-card" style="margin-top:20px">
+              <div class="row" style="margin-bottom:12px">
+                <h3 style="margin:0">📊 Mock Exam History &amp; Score Trend</h3>
+                <span class="sp"></span>
+                <span class="muted small">${hist.length} completed</span>
+              </div>
+              <div class="mock-history-stats">
+                <div class="mh-stat"><span class="mh-val">${hist.length}</span><span class="mh-lbl">Exams</span></div>
+                <div class="mh-stat"><span class="mh-val">${avgPct}%</span><span class="mh-lbl">Avg Score</span></div>
+                <div class="mh-stat"><span class="mh-val">${bestPct}%</span><span class="mh-lbl">Best Score</span></div>
+                <div class="mh-stat"><span class="mh-val">${totalQs}</span><span class="mh-lbl">Questions</span></div>
+              </div>
+              <div class="mock-history-spark" aria-label="Score trend across recent mock exams">
+                ${recentForChart.map(h => {
+                  const pct = h.max_score ? Math.round((h.total_score / h.max_score) * 100) : 0;
+                  const dt = (h.submitted_at || h.started_at || "").slice(0, 10);
+                  const cls = pct >= 75 ? "good" : pct >= 50 ? "mid" : "low";
+                  return `<div class="mh-bar-col" title="${esc(h.title)} (${dt}): ${h.total_score}/${h.max_score} (${pct}%)">
+                    <span class="mh-bar-pct">${pct}%</span>
+                    <div class="mh-bar-track"><div class="mh-bar-fill ${cls}" style="height:${Math.max(8, pct)}%"></div></div>
+                    <span class="mh-bar-date">${esc(dt.slice(5))}</span>
+                  </div>`;
+                }).join("")}
+              </div>
+              <div class="mock-history-list">
+                ${hist.map(h => {
+                  const pct = h.max_score ? Math.round((h.total_score / h.max_score) * 100) : 0;
+                  const dt = (h.submitted_at || h.started_at || "").replace("T", " ").slice(0, 16);
+                  const mins = Math.round((h.time_taken_sec || 0) / 60);
+                  const cls = pct >= 75 ? "good" : pct >= 50 ? "mid" : "low";
+                  return `
+                    <details class="mh-row">
+                      <summary>
+                        <span class="mh-title"><b>${esc(h.title)}</b> <span class="muted small">· ${esc(dt)}</span></span>
+                        <span class="sp"></span>
+                        <span class="muted small">${mins} min · ${h.answered_count || 0}/${h.question_count || 0} ans</span>
+                        <span class="badge mh-score-badge ${cls}">${h.total_score || 0}/${h.max_score || 0} (${pct}%)</span>
+                      </summary>
+                      <div class="mh-breakdown">
+                        ${(h.questions || []).map(qq => `
+                          <div class="mh-q-item">
+                            <span class="badge b-T${qq.topic}">T${esc(qq.topic)}</span>
+                            <a href="#/practice/${enc(qq.topic)}/${enc(qq.num)}">${esc(qq.num)} ${esc(qq.title)}</a>
+                            <span class="sp"></span>
+                            <span class="muted small">${qq.score || 0}/10</span>
+                          </div>
+                        `).join("")}
+                      </div>
+                    </details>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          `;
+        })()}
       </div>
     `;
 
@@ -6705,6 +7196,7 @@ async function viewMockExam(rest, q = {}) {
 
         activeExamSession = {
           id: "exam_" + Date.now(),
+          preset,
           title: preset === "quiz" ? "Mini Quiz" : preset === "final" ? "Full Mock Exam" : preset === "past_exam" ? "Past-Exam Mode" : "Midterm Sprint",
           totalSec: duration,
           remainingSec: duration,
@@ -6884,6 +7376,7 @@ async function viewMockExam(rest, q = {}) {
       s.submitted = true;
       s.submittedAt = Date.now();
       saveActiveExamSession(s);
+      saveMockExamResult(s);
       route();
     }
 
@@ -6903,6 +7396,8 @@ async function viewMockExam(rest, q = {}) {
   // 3. RESULTS & AI GRADING VIEW (Exam submitted)
   const s = activeExamSession;
   const timeTakenMin = Math.round((s.totalSec - Math.max(0, s.remainingSec)) / 60);
+  const totalScore = s.questions.reduce((acc, _, idx) => acc + (Number(s.grades?.[idx]) || 0), 0);
+  const maxScore = s.questions.length * 10;
 
   mockMount.innerHTML = `
     <div class="page exam-results-page">
@@ -6910,9 +7405,10 @@ async function viewMockExam(rest, q = {}) {
         <div class="row">
           <div>
             <h1>🎉 Exam Completed: ${esc(s.title)}</h1>
-            <p class="muted">Completed in <b>${timeTakenMin} minutes</b> · ${s.questions.length} Questions Reviewed</p>
+            <p class="muted">Completed in <b>${timeTakenMin} minutes</b> · ${s.questions.length} Questions Reviewed · Score: <b id="mockTotalScore">${totalScore} / ${maxScore}</b></p>
           </div>
           <span class="sp"></span>
+          <a href="#/mistakes" class="btn quiet">📓 Fehlerheft</a>
           <a href="#/mock?new=1" class="btn primary">Start New Mock Exam</a>
         </div>
       </div>
@@ -6920,6 +7416,8 @@ async function viewMockExam(rest, q = {}) {
       <div class="exam-review-list">
         ${s.questions.map((q, idx) => {
           const userAns = s.answers[idx] || "";
+          const qKey = `${q.topic}:${q.num}`;
+          const isMistake = Boolean(PROGRESS.mistakes[qKey]);
           return `
             <article class="card exam-review-card" id="qReview_${idx}">
               <div class="review-head">
@@ -6951,8 +7449,9 @@ async function viewMockExam(rest, q = {}) {
               </details>
 
               <div class="ai-grade-box" id="aiGradeBox_${idx}">
-                <div class="row">
+                <div class="row" style="gap:8px;flex-wrap:wrap">
                   <button type="button" class="btn quiet ai-grade-btn" data-idx="${idx}">🤖 Grade with Local AI Tutor</button>
+                  <button type="button" class="btn quiet mock-mistake-btn ${isMistake ? "is-flagged" : ""}" data-idx="${idx}" title="${isMistake ? "Remove from Fehlerheft" : "1-click log to Fehlerheft"}">${isMistake ? "🚩 In Fehlerheft" : "⚐ Flag Fehlerheft"}</button>
                   <span class="sp"></span>
                   <div class="self-score-wrap">
                     <label>Score: </label>
@@ -7031,12 +7530,46 @@ async function viewMockExam(rest, q = {}) {
     };
   });
 
+  // Wire 1-click Fehlerheft buttons
+  document.querySelectorAll(".mock-mistake-btn").forEach(btn => {
+    btn.onclick = () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      const q = s.questions[idx];
+      if (!q) return;
+      const qKey = `${q.topic}:${q.num}`;
+      if (PROGRESS.mistakes[qKey]) {
+        removeMistake(qKey);
+        btn.classList.remove("is-flagged");
+        btn.textContent = "⚐ Flag Fehlerheft";
+        btn.title = "1-click log to Fehlerheft";
+      } else {
+        const userAns = (s.answers?.[idx] || "").trim();
+        recordMistake(qKey, {
+          topic: q.topic,
+          title: q.title,
+          reason: `Missed in ${s.title}`,
+          reflection: userAns ? `My exam answer:\n${userAns.slice(0, 400)}` : ""
+        });
+        btn.classList.add("is-flagged");
+        btn.textContent = "🚩 In Fehlerheft";
+        btn.title = "Remove from Fehlerheft";
+      }
+    };
+  });
+
   // Wire score inputs
   document.querySelectorAll(".score-input").forEach(inp => {
     inp.onchange = () => {
       const idx = parseInt(inp.dataset.idx, 10);
-      s.grades[idx] = parseInt(inp.value, 10) || 0;
+      s.grades[idx] = Math.max(0, Math.min(10, parseInt(inp.value, 10) || 0));
+      inp.value = s.grades[idx];
       saveActiveExamSession(s);
+      saveMockExamResult(s);
+      const totalEl = document.getElementById("mockTotalScore");
+      if (totalEl) {
+        const tot = s.questions.reduce((acc, _, i) => acc + (Number(s.grades?.[i]) || 0), 0);
+        totalEl.textContent = `${tot} / ${s.questions.length * 10}`;
+      }
     };
   });
 
