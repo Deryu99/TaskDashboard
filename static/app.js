@@ -4449,6 +4449,7 @@ async function notesPanel(path, title) {
       <span class="notes-word-count" id="notesWordCount">0 words</span>
     </div>`;
   const ta = document.getElementById("noteText"), st = document.getElementById("noteStatus"), wc = document.getElementById("notesWordCount");
+  if (!ta || !st) return;
   const setStatus = (text, cls = "") => { st.textContent = text; st.className = "status " + cls; };
 
   function updateWordCount() {
@@ -6659,6 +6660,18 @@ async function viewMockExam(rest, q = {}) {
               </ul>
               <button type="button" class="btn primary start-preset-btn" data-preset="final">Start Full Exam (90 min)</button>
             </div>
+
+            <div class="preset-card card">
+              <span class="preset-icon" aria-hidden="true">🏛️</span>
+              <h3>Past-Exam Mode</h3>
+              <p class="muted small">Focuses strictly on real past-exam &amp; exam-level tasks.</p>
+              <ul class="preset-details list small">
+                <li><b>6 Exam-Level Questions</b></li>
+                <li><b>60 Minutes</b> timed countdown</li>
+                <li>Real exam trap &amp; rubric focus</li>
+              </ul>
+              <button type="button" class="btn primary start-preset-btn" data-preset="past_exam">Start Past-Exam Mode (60 min)</button>
+            </div>
           </div>
         </div>
 
@@ -6679,15 +6692,20 @@ async function viewMockExam(rest, q = {}) {
         let count = 5, duration = 45 * 60;
         if (preset === "quiz") { count = 3; duration = 20 * 60; }
         else if (preset === "final") { count = 8; duration = 90 * 60; }
+        else if (preset === "past_exam") { count = 6; duration = 60 * 60; }
 
-        // Sample random exercises from pool
-        const pool = Object.values(exerciseDetails);
+        // Sample random exercises from pool (Past-Exam Mode prefers exam-level tasks)
+        let pool = Object.values(exerciseDetails);
+        if (preset === "past_exam") {
+          const examPool = pool.filter(ex => ex.meta?.level === "exam" || /exam/i.test(ex.meta?.source?.label || ""));
+          if (examPool.length >= count) pool = examPool;
+        }
         const shuffled = pool.sort(() => 0.5 - Math.random());
         const selected = shuffled.slice(0, count);
 
         activeExamSession = {
           id: "exam_" + Date.now(),
-          title: preset === "quiz" ? "Mini Quiz" : preset === "final" ? "Full Mock Exam" : "Midterm Sprint",
+          title: preset === "quiz" ? "Mini Quiz" : preset === "final" ? "Full Mock Exam" : preset === "past_exam" ? "Past-Exam Mode" : "Midterm Sprint",
           totalSec: duration,
           remainingSec: duration,
           startedAt: Date.now(),
