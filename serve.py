@@ -1213,14 +1213,33 @@ def note_info(source: str, p: Path) -> dict:
     return out
 
 
+VIRTUAL_NOTE_SOURCES = {
+    "study_notes.md": "Study Plan",
+    "mock_exam_notes.md": "Mock Exam",
+    "flashcards_notes.md": "Flashcards",
+    "formulas_notes.md": "Formulas & Notation",
+    "playground_notes.md": "Visual Playground",
+    "practice_notes.md": "Practice",
+}
+
+
+def resolve_note_source(raw_path: str) -> str | None:
+    p_str = (raw_path or "").strip()
+    if p_str in VIRTUAL_NOTE_SOURCES:
+        return p_str
+    src = safe_path(p_str)
+    if src and src.is_file():
+        return rel(src)
+    return None
+
+
 def api_note(q):
     """The note for one file (?path=...)."""
     if not cur().notes_dir:
         return {"enabled": False}
-    src = safe_path(q.get("path", ""))
-    if not src or not src.is_file():
+    source = resolve_note_source(q.get("path", ""))
+    if not source:
         return None
-    source = rel(src)
     return note_info(source, note_path(source))
 
 
@@ -1341,13 +1360,12 @@ def save_note(data: dict) -> tuple[int, dict]:
     m = cur()
     if not m.notes_dir:
         return 400, {"error": "Notes are off for this module. Add \"notes_dir\" to it in config.json."}
-    src = safe_path(str(data.get("path") or ""))
+    source = resolve_note_source(str(data.get("path") or ""))
     text = data.get("text")
-    if not src or not src.is_file() or not isinstance(text, str):
+    if not source or not isinstance(text, str):
         return 400, {"error": "The note needs the path of an existing file and its text."}
     if len(text) > NOTE_MAX:
         return 413, {"error": "The note is too long."}
-    source = rel(src)
     p = note_path(source)
     if p.resolve().parent != m.notes_dir.resolve():
         return 400, {"error": "Invalid note name."}
@@ -1372,6 +1390,8 @@ def save_note(data: dict) -> tuple[int, dict]:
 
 def md_title_text(source: str) -> str:
     """A readable title for a note header: the material title from course.json, else the file name."""
+    if source in VIRTUAL_NOTE_SOURCES:
+        return VIRTUAL_NOTE_SOURCES[source]
     cfg, _ = course_config() if cur().type == "course" else ({}, None)
     o = (cfg.get("materials") or {}).get(source) if isinstance(cfg.get("materials"), dict) else None
     if isinstance(o, dict) and o.get("title"):

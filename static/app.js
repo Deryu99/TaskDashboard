@@ -721,6 +721,247 @@ function wireAnchors(root) {
   }));
 }
 
+/* ---------- In-Browser Python Runner (Lazy Pyodide Web Worker) ---------- */
+const PyRunner = (() => {
+  let worker = null;
+  let seq = 0;
+  let state = "idle"; // idle | loading | running | ready | error
+  let detail = "Idle (loads on first run)";
+  const pending = new Map();
+  const listeners = new Set();
+
+  function emit() {
+    for (const fn of listeners) {
+      try { fn({ state, detail }); } catch (_) {}
+    }
+    const dot = document.getElementById("tabPyDot");
+    if (dot) {
+      dot.className = `py-tab-dot py-dot-${state}`;
+      dot.title = detail || state;
+    }
+  }
+
+  function ensureWorker() {
+    if (worker) return worker;
+    worker = new Worker("/py-worker.js");
+    worker.onmessage = (e) => {
+      const msg = e.data || {};
+      if (msg.type === "status") {
+        state = msg.state || state;
+        detail = msg.detail || "";
+        emit();
+      } else if (msg.type === "result") {
+        const job = pending.get(msg.id);
+        if (job) {
+          pending.delete(msg.id);
+          job.resolve(msg);
+        }
+      }
+    };
+    worker.onerror = (err) => {
+      state = "error";
+      detail = err && err.message ? err.message : "Worker error";
+      emit();
+      for (const [, job] of pending) {
+        job.resolve({ ok: false, error: detail, stdout: "", stderr: "", images: [], durationMs: 0 });
+      }
+      pending.clear();
+    };
+    return worker;
+  }
+
+  return {
+    getStatus: () => ({ state, detail }),
+    onStatus(fn) {
+      listeners.add(fn);
+      fn({ state, detail });
+      return () => listeners.delete(fn);
+    },
+    run(code) {
+      const w = ensureWorker();
+      const id = ++seq;
+      if (state === "idle") {
+        state = "loading";
+        detail = "Starting Python Wasm worker…";
+        emit();
+      }
+      return new Promise((resolve) => {
+        pending.set(id, { resolve });
+        w.postMessage({ type: "run", id, code });
+      });
+    },
+    restart() {
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+      for (const [, job] of pending) {
+        job.resolve({ ok: false, error: "Kernel restarted by user.", stdout: "", stderr: "", images: [], durationMs: 0 });
+      }
+      pending.clear();
+      state = "idle";
+      detail = "Kernel reset (loads on next run)";
+      emit();
+    },
+  };
+})();
+
+function renderPyOutput(outEl, res) {
+  if (!outEl) return;
+  outEl.hidden = false;
+  const parts = [];
+  const statusCls = res.ok ? "ok" : "err";
+  const statusText = res.ok ? `✓ Ran in ${res.durationMs} ms` : `✕ Error (${res.durationMs} ms)`;
+  parts.push(`<div class="py-out-head"><span class="py-out-status ${statusCls}">${statusText}</span><button type="button" class="py-out-clear" title="Clear output">Clear</button></div>`);
+  if (res.stdout) parts.push(`<pre class="py-out-stdout">${esc(res.stdout)}</pre>`);
+  if (res.stderr) parts.push(`<pre class="py-out-stderr">${esc(res.stderr)}</pre>`);
+  if (res.ok && res.result) parts.push(`<pre class="py-out-result">${esc(res.result)}</pre>`);
+  if (!res.ok && res.error) parts.push(`<pre class="py-out-error">${esc(res.error)}</pre>`);
+  if (res.ok && !res.stdout && !res.stderr && !res.result && !(res.images && res.images.length)) {
+    parts.push(`<div class="py-out-empty muted small">(No output)</div>`);
+  }
+  if (res.images && res.images.length) {
+    parts.push(`<div class="py-out-plots">${res.images.map((b64) => `<img src="data:image/png;base64,${b64}" alt="Matplotlib plot">`).join("")}</div>`);
+  }
+  outEl.innerHTML = parts.join("");
+  outEl.querySelector(".py-out-clear")?.addEventListener("click", () => {
+    outEl.hidden = true;
+    outEl.innerHTML = "";
+  });
+}
+
+function wirePythonRunners(root) {
+  if (!root) return;
+  const codeEls = [...root.querySelectorAll("pre > code.language-python, pre > code.language-py")];
+  for (const codeEl of codeEls) {
+    const pre = codeEl.parentElement;
+    if (!pre || pre.closest(".py-runner")) continue;
+
+    const originalCode = codeEl.textContent || "";
+    const wrap = document.createElement("div");
+    wrap.className = "py-runner";
+    pre.parentNode.insertBefore(wrap, pre);
+
+    const bar = document.createElement("div");
+    bar.className = "py-runner-bar";
+    const hasScratchpad = Boolean(document.getElementById("tabScratchpad"));
+    bar.innerHTML = `
+      <span class="py-runner-lang">Python</span>
+      <span class="py-runner-status" aria-live="polite"></span>
+      <span class="sp"></span>
+      <button type="button" class="py-btn py-run-btn" title="Run in sandboxed browser Python (Pyodide)">▶ Run</button>
+      <button type="button" class="py-btn py-edit-btn" title="Edit code before running">✎ Edit</button>
+      <button type="button" class="py-btn py-reset-btn" title="Restore original code" hidden>↺ Reset</button>
+      <button type="button" class="py-btn py-copy-btn" title="Copy code">Copy</button>
+      ${hasScratchpad ? `<button type="button" class="py-btn py-send-btn" title="Open in Python Scratchpad">↗ Scratchpad</button>` : ""}
+    `;
+    wrap.appendChild(bar);
+    wrap.appendChild(pre);
+
+    const editor = document.createElement("textarea");
+    editor.className = "py-runner-editor";
+    editor.spellcheck = false;
+    editor.value = originalCode;
+    editor.hidden = true;
+    editor.rows = Math.min(18, Math.max(4, originalCode.split("\n").length + 1));
+    wrap.appendChild(editor);
+
+    const outEl = document.createElement("div");
+    outEl.className = "py-output";
+    outEl.hidden = true;
+    wrap.appendChild(outEl);
+
+    const runBtn = bar.querySelector(".py-run-btn");
+    const editBtn = bar.querySelector(".py-edit-btn");
+    const resetBtn = bar.querySelector(".py-reset-btn");
+    const copyBtn = bar.querySelector(".py-copy-btn");
+    const sendBtn = bar.querySelector(".py-send-btn");
+    const statusEl = bar.querySelector(".py-runner-status");
+
+    let editing = false;
+    const getCode = () => (editing ? editor.value : (editor.value !== originalCode ? editor.value : originalCode));
+
+    const toggleEdit = (force) => {
+      editing = typeof force === "boolean" ? force : !editing;
+      pre.hidden = editing;
+      editor.hidden = !editing;
+      editBtn.textContent = editing ? "Preview" : "✎ Edit";
+      editBtn.classList.toggle("on", editing);
+      resetBtn.hidden = editor.value === originalCode;
+      if (editing) {
+        editor.focus();
+      } else {
+        codeEl.textContent = editor.value;
+        if (window.hljs) {
+          codeEl.removeAttribute("data-highlighted");
+          try { hljs.highlightElement(codeEl); } catch (_) {}
+        }
+      }
+    };
+
+    editBtn.addEventListener("click", () => toggleEdit());
+    editor.addEventListener("input", () => {
+      resetBtn.hidden = editor.value === originalCode;
+    });
+    editor.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        runBtn.click();
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        const s = editor.selectionStart, end = editor.selectionEnd;
+        editor.value = editor.value.slice(0, s) + "    " + editor.value.slice(end);
+        editor.selectionStart = editor.selectionEnd = s + 4;
+      }
+    });
+
+    resetBtn.addEventListener("click", () => {
+      editor.value = originalCode;
+      resetBtn.hidden = true;
+      if (!editing) {
+        codeEl.textContent = originalCode;
+        if (window.hljs) {
+          codeEl.removeAttribute("data-highlighted");
+          try { hljs.highlightElement(codeEl); } catch (_) {}
+        }
+      }
+    });
+
+    copyBtn.addEventListener("click", () => {
+      copyText(getCode(), () => {
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = "✓ Copied";
+        setTimeout(() => (copyBtn.textContent = prev), 1200);
+      });
+    });
+
+    sendBtn?.addEventListener("click", () => {
+      openPythonScratchpad(getCode());
+    });
+
+    runBtn.addEventListener("click", async () => {
+      const code = getCode();
+      runBtn.disabled = true;
+      const origLabel = runBtn.textContent;
+      runBtn.textContent = "⏳ Running…";
+      const unsub = PyRunner.onStatus(({ state, detail }) => {
+        if (state === "loading" || state === "running") {
+          statusEl.textContent = detail;
+        }
+      });
+      try {
+        const res = await PyRunner.run(code);
+        renderPyOutput(outEl, res);
+      } finally {
+        unsub();
+        statusEl.textContent = "";
+        runBtn.disabled = false;
+        runBtn.textContent = origLabel;
+      }
+    });
+  }
+}
+
 function headingTocHtml(h) {
   const clone = h.cloneNode(true);
   clone.querySelectorAll(".copy-formula-btn, .anchor-link").forEach((el) => el.remove());
@@ -1827,6 +2068,7 @@ async function viewDocs(path, q) {
     <article class="md" id="md">${body}</article></section><nav class="toc" id="toc"></nav></div>`;
   const md = document.getElementById("md");
   wireAnchors(md);
+  wirePythonRunners(md);
   const hs = [...md.querySelectorAll("h2,h3")];
   const hasToc = hs.length > 2;
   document.querySelector(".split")?.classList.toggle("with-toc", hasToc);
@@ -2594,7 +2836,7 @@ async function viewCourse(_, q = {}) {
     </div>
   `;
 
-  $app.innerHTML = `<div class="page">
+  $app.innerHTML = withSidePanel(`<div class="page">
     <h1>${esc(c.title)}</h1>
     <p class="lead">${totalEx ? `${doneEx} of ${totalEx} exercises solved.` : ""} ${c.progress.done} of ${c.progress.total} topics done.${examLine}</p>
     ${nextBlock}
@@ -2650,7 +2892,8 @@ async function viewCourse(_, q = {}) {
     <div class="quiet-grid">
       <section><h2>Materials</h2><ul class="list">${Object.keys(KIND_LABEL).filter((k) => byKind[k]).map((k) => `<li><a href="#/materials?kind=${k}">${KIND_LABEL[k]}</a><span class="sp"></span><span class="muted small">${byKind[k].length}</span></li>`).join("") || '<li class="muted">No PDFs found.</li>'}</ul></section>
       <section><h2>Recent notes</h2><ul class="list">${c.notes.filter((n) => !n.path.startsWith("exercises/")).sort((a, b) => b.mtime - a.mtime).slice(0, 6).map((n) => `<li><a href="#/docs/${n.path}">${esc(n.title)}</a><span class="sp"></span><span class="muted small">${ago(n.mtime)}</span></li>`).join("") || '<li class="muted">No notes yet.</li>'}</ul></section>
-    </div></div>`;
+    </div></div>`);
+  wireSidePanel("study_notes.md", "Study Plan");
   if (q.t) document.getElementById("topic-" + q.t)?.scrollIntoView({ block: "center" });
 }
 
@@ -3028,6 +3271,7 @@ async function viewPractice(rest, q) {
       } else {
         taskArea.innerHTML = `<div class="task-card"><div class="task md">${renderMarkdown(ex.task, base)}</div>${reasoningHtml}</div>`;
       }
+      wirePythonRunners(taskArea);
 
       const rInput = document.getElementById("reasoningInput");
       const rVoiceBtn = document.getElementById("reasoningVoiceBtn");
@@ -3100,6 +3344,7 @@ Please evaluate my reasoning:
     if (solutionShown) html += after.map((s) => block(s, true)).join("");
     document.getElementById("revealed").innerHTML = html;
     wireAnchors(document.getElementById("revealed"));
+    wirePythonRunners(document.getElementById("revealed"));
 
     let primary = "";
     if (solutionShown) {
@@ -3327,32 +3572,222 @@ const notesAside = () => `<aside class="notes" id="notesPanel" aria-labelledby="
   <div class="panel-tab-bar" role="tablist">
     <button class="panel-tab ${getActivePanelTab() === "notes" ? "on" : ""}" id="tabNotes" role="tab" type="button">📝 Notes</button>
     <button class="panel-tab ${getActivePanelTab() === "assistant" ? "on" : ""}" id="tabAssistant" role="tab" type="button">✦ AI Tutor <span class="panel-tab-badge" id="tabAssistantBadge" title="Ollama ready"></span></button>
+    <button class="panel-tab ${getActivePanelTab() === "python" ? "on" : ""}" id="tabScratchpad" role="tab" type="button">🐍 Python <span class="py-tab-dot py-dot-${PyRunner.getStatus().state}" id="tabPyDot" title="${esc(PyRunner.getStatus().detail)}"></span></button>
   </div>
   <div class="notes-body" id="notesBody" style="${getActivePanelTab() === "notes" ? "" : "display:none"}"><div class="loading" style="padding:8px">Loading notes…</div></div>
   <div class="assistant-body" id="assistantBody" style="${getActivePanelTab() === "assistant" ? "" : "display:none"}"></div>
+  <div class="py-scratch-body" id="scratchpadBody" style="${getActivePanelTab() === "python" ? "" : "display:none"}"></div>
 </aside>`;
+
+function openPythonScratchpad(codeToLoad = null) {
+  const v = document.getElementById("viewer") || document.querySelector(".practice");
+  if (v && v.classList.contains("notes-hidden")) {
+    v.classList.remove("notes-hidden");
+    savePref(notesHiddenKey(), false);
+    const b = document.getElementById("notesToggle");
+    if (b) { b.textContent = "Hide notes"; b.setAttribute("aria-expanded", "true"); }
+  }
+  if (codeToLoad !== null) {
+    savePref(`taskdashboard:${MOD.id}:pyScratch`, codeToLoad);
+  }
+  const tabBtn = document.getElementById("tabScratchpad");
+  tabBtn?.click();
+  const ta = document.getElementById("pyScratchCode");
+  if (ta) {
+    if (codeToLoad !== null) {
+      ta.value = codeToLoad;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    ta.focus();
+  }
+}
+
+function renderPyScratchpad(container) {
+  if (!container) return;
+  const scratchKey = `taskdashboard:${MOD.id}:pyScratch`;
+  const savedCode = loadPref(scratchKey, "import numpy as np\n\nx = np.array([1.0, 2.0, 3.0])\nprint('norm:', np.linalg.norm(x))\n");
+  if (container.dataset.wired === "1") {
+    const ta = document.getElementById("pyScratchCode");
+    if (ta && ta.value !== savedCode) {
+      ta.value = savedCode;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return;
+  }
+  container.dataset.wired = "1";
+
+  const templates = {
+    numpy: "import numpy as np\n\nX = np.array([[1.0, 2.0], [3.0, 4.0]])\nt = np.array([1.0, 2.0])\nw = np.linalg.lstsq(X, t, rcond=None)[0]\nprint('w =', w)\n",
+    grad: "import numpy as np\n\ndef f(w):\n    return np.sum(w ** 2)\n\nw = np.array([1.5, -2.0])\neps = 1e-6\nnum_grad = np.array([(f(w + eps * e) - f(w - eps * e)) / (2 * eps) for e in np.eye(len(w))])\nprint('analytical:', 2 * w)\nprint('numerical :', num_grad)\n",
+    plot: "import numpy as np\nimport matplotlib.pyplot as plt\n\nx = np.linspace(-3, 3, 200)\nplt.figure(figsize=(4.5, 2.8))\nplt.plot(x, np.maximum(0, x), label='ReLU')\nplt.plot(x, np.log1p(np.exp(x)), label='Softplus')\nplt.legend(); plt.grid(True, alpha=0.3)\nplt.tight_layout()\n"
+  };
+
+  const st = PyRunner.getStatus();
+  container.innerHTML = `
+    <div class="py-scratch-head">
+      <div class="py-scratch-title-row">
+        <strong>Python Scratchpad</strong>
+        <span class="py-scratch-pill py-pill-${st.state}" id="pyScratchStatus">${esc(st.detail)}</span>
+      </div>
+      <div class="py-scratch-actions">
+        <button type="button" class="notes-tool-btn" data-tpl="numpy" title="Insert NumPy snippet">NumPy</button>
+        <button type="button" class="notes-tool-btn" data-tpl="grad" title="Insert Gradient Check snippet">Grad check</button>
+        <button type="button" class="notes-tool-btn" data-tpl="plot" title="Insert Matplotlib plot snippet">Plot</button>
+        <span class="sp"></span>
+        <button type="button" class="notes-tool-btn" id="pyScratchRestart" title="Terminate and reset Python kernel">↺ Restart</button>
+        <button type="button" class="notes-tool-btn" id="pyScratchClear" title="Clear scratchpad">Clear</button>
+      </div>
+    </div>
+    <div class="py-ide-wrap ${window.hljs ? "has-hljs" : ""}" id="pyIdeWrap">
+      <pre class="py-ide-highlight" id="pyIdePre" aria-hidden="true"><code id="pyScratchHighlight"></code></pre>
+      <textarea class="py-ide-input" id="pyScratchCode" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Python scratchpad code" placeholder="Write Python / NumPy / Matplotlib code here… (Ctrl+Enter to run)">${esc(savedCode)}</textarea>
+    </div>
+    <div class="py-scratch-foot">
+      <button type="button" class="btn primary small" id="pyScratchRun">▶ Run (Ctrl+Enter)</button>
+      <button type="button" class="btn quiet small" id="pyScratchClip" title="Append code and output to your Obsidian notes">📥 Clip to notes</button>
+    </div>
+    <div class="py-output py-scratch-out" id="pyScratchOut" hidden></div>
+  `;
+
+  const ta = document.getElementById("pyScratchCode");
+  const hlCode = document.getElementById("pyScratchHighlight");
+  const hlPre = document.getElementById("pyIdePre");
+  const outEl = document.getElementById("pyScratchOut");
+  const runBtn = document.getElementById("pyScratchRun");
+  const statusEl = document.getElementById("pyScratchStatus");
+  let lastRes = null;
+
+  function syncHighlight() {
+    if (!hlCode) return;
+    const text = ta.value;
+    hlCode.innerHTML = highlightCode(text + (text.endsWith("\n") ? " " : ""), ".py");
+    if (hlPre) {
+      hlPre.scrollTop = ta.scrollTop;
+      hlPre.scrollLeft = ta.scrollLeft;
+    }
+  }
+  syncHighlight();
+
+  PyRunner.onStatus(({ state, detail }) => {
+    if (!statusEl || !document.body.contains(statusEl)) return;
+    statusEl.className = `py-scratch-pill py-pill-${state}`;
+    statusEl.textContent = detail || state;
+  });
+
+  ta.addEventListener("input", () => {
+    savePref(scratchKey, ta.value);
+    syncHighlight();
+  });
+  ta.addEventListener("scroll", () => {
+    if (hlPre) {
+      hlPre.scrollTop = ta.scrollTop;
+      hlPre.scrollLeft = ta.scrollLeft;
+    }
+  });
+  ta.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      runBtn.click();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const s = ta.selectionStart, end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, s) + "    " + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = s + 4;
+      savePref(scratchKey, ta.value);
+      syncHighlight();
+    }
+  });
+
+  container.querySelectorAll("[data-tpl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ta.value = templates[btn.dataset.tpl] || "";
+      savePref(scratchKey, ta.value);
+      syncHighlight();
+      ta.focus();
+    });
+  });
+
+  document.getElementById("pyScratchClear")?.addEventListener("click", () => {
+    ta.value = "";
+    savePref(scratchKey, "");
+    syncHighlight();
+    outEl.hidden = true;
+    outEl.innerHTML = "";
+    lastRes = null;
+    ta.focus();
+  });
+
+  document.getElementById("pyScratchRestart")?.addEventListener("click", () => {
+    PyRunner.restart();
+  });
+
+  runBtn.addEventListener("click", async () => {
+    const code = ta.value;
+    if (!code.trim()) return;
+    runBtn.disabled = true;
+    runBtn.textContent = "⏳ Running…";
+    try {
+      const res = await PyRunner.run(code);
+      lastRes = res;
+      renderPyOutput(outEl, res);
+    } finally {
+      runBtn.disabled = false;
+      runBtn.textContent = "▶ Run (Ctrl+Enter)";
+    }
+  });
+
+  document.getElementById("pyScratchClip")?.addEventListener("click", () => {
+    const noteTa = document.getElementById("noteText");
+    if (!noteTa) {
+      copyText(ta.value);
+      return;
+    }
+    const outParts = [];
+    if (lastRes) {
+      if (lastRes.stdout) outParts.push(lastRes.stdout);
+      if (lastRes.result) outParts.push(lastRes.result);
+      if (lastRes.error) outParts.push("ERROR:\n" + lastRes.error);
+    }
+    const snippet = `\n\n\`\`\`python\n${ta.value.trim()}\n\`\`\`\n${outParts.length ? `Output:\n\`\`\`\n${outParts.join("\n").trim()}\n\`\`\`\n` : ""}`;
+    noteTa.value += snippet;
+    noteTa.dispatchEvent(new Event("input", { bubbles: true }));
+    noteTa.dispatchEvent(new Event("blur"));
+    document.getElementById("tabNotes")?.click();
+  });
+}
 
 function wirePanelTabs() {
   const btnNotes = document.getElementById("tabNotes");
   const btnAssist = document.getElementById("tabAssistant");
+  const btnScratch = document.getElementById("tabScratchpad");
   const notesBody = document.getElementById("notesBody");
   const assistBody = document.getElementById("assistantBody");
+  const scratchBody = document.getElementById("scratchpadBody");
 
   function switchTab(tab) {
     savePref(panelTabKey(), tab);
     btnNotes?.classList.toggle("on", tab === "notes");
     btnAssist?.classList.toggle("on", tab === "assistant");
+    btnScratch?.classList.toggle("on", tab === "python");
     if (notesBody) notesBody.style.display = tab === "notes" ? "" : "none";
     if (assistBody) {
       assistBody.style.display = tab === "assistant" ? "" : "none";
       if (tab === "assistant") renderAssistant(assistBody);
     }
+    if (scratchBody) {
+      scratchBody.style.display = tab === "python" ? "" : "none";
+      if (tab === "python") renderPyScratchpad(scratchBody);
+    }
   }
 
   btnNotes?.addEventListener("click", () => switchTab("notes"));
   btnAssist?.addEventListener("click", () => switchTab("assistant"));
-  if (getActivePanelTab() === "assistant" && assistBody) {
+  btnScratch?.addEventListener("click", () => switchTab("python"));
+  const active = getActivePanelTab();
+  if (active === "assistant" && assistBody) {
     renderAssistant(assistBody);
+  } else if (active === "python" && scratchBody) {
+    renderPyScratchpad(scratchBody);
   }
 }
 
@@ -3365,14 +3800,28 @@ function wireNotesToggle() {
     v.classList.toggle("notes-hidden", hidden); savePref(notesHiddenKey(), hidden);
     b.textContent = hidden ? "Show notes" : "Hide notes"; b.setAttribute("aria-expanded", String(!hidden));
     if (!hidden) {
-      if (getActivePanelTab() === "assistant") {
+      const tab = getActivePanelTab();
+      if (tab === "assistant") {
         document.getElementById("assistantInput")?.focus();
+      } else if (tab === "python") {
+        document.getElementById("pyScratchCode")?.focus();
       } else {
         document.getElementById("noteText")?.focus();
       }
     }
   });
   wirePanelTabs();
+}
+
+function withSidePanel(mainHtml) {
+  if (!MOD || !MOD.notes) return mainHtml;
+  return `<div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer"><div style="min-width:0"><div class="page-panel-bar">${notesToggle()}</div>${mainHtml}</div>${notesAside()}</div>`;
+}
+
+function wireSidePanel(notePath, noteTitle) {
+  if (!MOD || !MOD.notes) return;
+  wireNotesToggle();
+  notesPanel(notePath, noteTitle);
 }
 
 /* ---------- AI Assistant Engine (Local Ollama / Qwen 2.5) ---------- */
@@ -4131,7 +4580,7 @@ async function notesPanel(path, title) {
   document.getElementById("notePreview").addEventListener("click", (e) => {
     preview = !preview;
     const pv = document.getElementById("notePrev");
-    if (preview) { pv.innerHTML = renderMarkdown(ta.value || "_Nothing written yet._", ""); }
+    if (preview) { pv.innerHTML = renderMarkdown(ta.value || "_Nothing written yet._", ""); wirePythonRunners(pv); }
     pv.hidden = !preview; ta.hidden = preview;
     e.currentTarget.textContent = preview ? "Edit" : "Preview"; e.currentTarget.setAttribute("aria-pressed", String(preview));
   });
@@ -4209,6 +4658,7 @@ async function viewMaterials(path, q) {
     const m = c.materials.find((x) => x.path === path) || { title: path.split("/").pop(), path };
     const file = `raw/${path.split("/").map(enc).join("/")}`;
     const src = `${file}#${q.page ? "page=" + enc(q.page) + "&" : ""}navpanes=0&view=FitH`;
+    const pdfDark = loadPref("taskdashboard:pdf_dark", false);
     const topics = c.topics.filter((t) => t.lecture?.path === path || t.tasks.some((x) => x.path === path));
     content = `<section class="content pdfwrap">
       <div class="doc-head">
@@ -4217,13 +4667,14 @@ async function viewMaterials(path, q) {
           ${topics.length ? `<span>Used in ${topics.map((t) => `<a href="#/?t=${enc(t.id)}" title="${esc(t.title)}">topic ${esc(t.id)}</a>`).join(", ")}</span>` : ""}
           ${matSideToggle()}
           ${pdfWidthGroup()}
+          <button type="button" class="btn quiet ${pdfDark ? "on" : ""}" id="pdfDarkToggle" aria-pressed="${pdfDark}" title="Invert PDF colors for comfortable dark reading">${pdfDark ? "☀️ Light PDF" : "🌙 Dark PDF"}</button>
           ${MOD.notes ? notesToggle() : ""}
           <a href="${file}${q.page ? "#page=" + enc(q.page) : ""}" target="_blank" rel="noopener">Open in a new tab</a>
         </span>
       </div>
       <div class="viewer ${notesHidden() ? "notes-hidden" : ""}" id="viewer">
         <div class="pdf-pane">
-          <iframe class="pdf" src="${src}" title="${esc(m.title)}"></iframe>
+          <iframe class="pdf ${pdfDark ? "pdf-dark" : ""}" src="${src}" title="${esc(m.title)}"></iframe>
           <div class="resizer resizer-right" data-resize="pdf" title="Drag to resize middle content (double-click to reset)"></div>
         </div>
         ${MOD.notes ? notesAside() : ""}
@@ -4286,6 +4737,18 @@ async function viewMaterials(path, q) {
     });
   };
   wireWidth();
+
+  document.getElementById("pdfDarkToggle")?.addEventListener("click", (e) => {
+    const iframe = document.querySelector("iframe.pdf");
+    if (!iframe) return;
+    const isDark = !iframe.classList.contains("pdf-dark");
+    iframe.classList.toggle("pdf-dark", isDark);
+    savePref("taskdashboard:pdf_dark", isDark);
+    const btn = e.currentTarget;
+    btn.classList.toggle("on", isDark);
+    btn.setAttribute("aria-pressed", String(isDark));
+    btn.textContent = isDark ? "☀️ Light PDF" : "🌙 Dark PDF";
+  });
 
   const tree = document.getElementById("matTree");
   const on = tree.querySelector("a.on"), sideEl = tree.closest(".side-scroll") || tree.closest(".side");
@@ -4585,7 +5048,7 @@ async function viewFormulas(_, q = {}) {
     <button type="button" class="tab-btn ${activeCat === c ? "on" : ""}" data-cat="${esc(c)}">${c === "all" ? "All Topics" : esc(c)}</button>
   `).join("");
 
-  $app.innerHTML = `
+  $app.innerHTML = withSidePanel(`
     <div class="page formulas-page">
       <div class="formulas-head">
         <div>
@@ -4660,7 +5123,8 @@ async function viewFormulas(_, q = {}) {
         `).join("") || '<div class="empty">No matching formulas found. Try another search term.</div>'}
       </div>
     </div>
-  `;
+  `);
+  wireSidePanel("formulas_notes.md", "Formulas & Notation");
 
   // Wire search input
   const searchInp = document.getElementById("formulaSearchInput");
@@ -5628,7 +6092,7 @@ async function viewPlayground() {
   const activeTabKey = "taskdashboard:playground_active_tab";
   let activeTab = localStorage.getItem(activeTabKey) || "clf";
 
-  $app.innerHTML = `
+  $app.innerHTML = withSidePanel(`
     <div class="page playground-page">
       <div class="playground-head">
         <div>
@@ -5643,9 +6107,54 @@ async function viewPlayground() {
         <button type="button" class="playground-nav-btn ${activeTab === "biasvar" ? "on" : ""}" data-tab="biasvar">📈 3. Bias-Variance &amp; Overfitting</button>
       </div>
 
+      <div class="playground-guides card" id="playgroundGuides">
+        <div class="pg-guides-head">
+          <strong>📚 Guided Visual Examples</strong>
+          <span class="muted small">Click a preset to configure the canvas or test the math in Python</span>
+        </div>
+        <div class="pg-guides-pills">
+          <button type="button" class="btn quiet small pg-guide-btn" data-guide="xor">🎯 XOR + RBF Kernel</button>
+          <button type="button" class="btn quiet small pg-guide-btn" data-guide="svm_c">🎯 Soft-Margin SVM (C)</button>
+          <button type="button" class="btn quiet small pg-guide-btn" data-guide="pca_dir">🌀 PCA = Max Variance</button>
+          <button type="button" class="btn quiet small pg-guide-btn" data-guide="ridge_bv">📈 Ridge &amp; Bias-Variance</button>
+          <span class="sp"></span>
+          <button type="button" class="btn quiet small" id="pgRunPythonBtn" title="Load matching Python/Matplotlib code into the Scratchpad">🐍 Visualize in Python</button>
+        </div>
+        <div class="pg-guide-note muted small" id="pgGuideNote">Tip: Pick a guided example above, or click directly on the canvas to add points and watch boundaries update live.</div>
+      </div>
+
       <div id="playgroundMount"></div>
     </div>
-  `;
+  `);
+  wireSidePanel("playground_notes.md", "Visual Playground");
+
+  const guideDefs = {
+    xor: {
+      tab: "clf",
+      ds: "xor",
+      clf: "svm_rbf",
+      note: "<b>XOR + RBF Kernel:</b> Linear classifiers (LDA, Linear SVM) fail on XOR. Kernel RBF maps points to a higher-dimensional space where they become linearly separable. Try switching between Linear SVM and RBF SVM!",
+      py: "import numpy as np\nimport matplotlib.pyplot as plt\n\n# XOR dataset & RBF kernel similarity\nrng = np.random.default_rng(0)\nX1 = np.vstack([rng.normal([2, 2], 0.5, (15, 2)), rng.normal([-2, -2], 0.5, (15, 2))])\nX2 = np.vstack([rng.normal([-2, 2], 0.5, (15, 2)), rng.normal([2, -2], 0.5, (15, 2))])\nplt.figure(figsize=(4.2, 3.2))\nplt.scatter(X1[:,0], X1[:,1], label='+1 (XOR same sign)')\nplt.scatter(X2[:,0], X2[:,1], label='-1 (XOR opp sign)')\nplt.axhline(0, color='gray', lw=0.7); plt.axvline(0, color='gray', lw=0.7)\nplt.legend(); plt.title('XOR: Not Linearly Separable')\nplt.tight_layout()\n"
+    },
+    svm_c: {
+      tab: "clf",
+      ds: "overlapping",
+      clf: "svm_lin",
+      note: "<b>Soft-Margin SVM (C):</b> On overlapping classes, small <code>C</code> widens the margin (allowing slack violations ξᵢ), while large <code>C</code> penalizes errors heavily and narrows the margin.",
+      py: "import numpy as np\n\n# Hinge loss + L2 penalty: 0.5*||w||^2 + C * sum(max(0, 1 - y*(w.x + b)))\nw = np.array([1.0, 0.5]); b = 0.0\nX = np.array([[2.0, 1.0], [0.5, 0.2], [-1.5, -1.0]])\ny = np.array([1, 1, -1])\nmargins = y * (X @ w + b)\nhinge = np.maximum(0, 1 - margins)\nprint('margins:', margins)\nprint('hinge losses:', hinge)\n"
+    },
+    pca_dir: {
+      tab: "pca",
+      note: "<b>PCA = Max Variance &amp; Min Reconstruction Error:</b> The 1st principal component <b>u₁</b> (top eigenvector of covariance Σ) simultaneously maximizes projected variance λ₁ and minimizes squared orthogonal projection error λ₂.",
+      py: "import numpy as np\n\n# 2D PCA via eigendecomposition of covariance matrix\nrng = np.random.default_rng(42)\nX = rng.multivariate_normal([0, 0], [[2.5, 1.8], [1.8, 1.6]], size=200)\nXc = X - X.mean(axis=0)\nSigma = (Xc.T @ Xc) / len(Xc)\neigvals, eigvecs = np.linalg.eigh(Sigma)\nidx = np.argsort(eigvals)[::-1]\neigvals, eigvecs = eigvals[idx], eigvecs[:, idx]\nprint('Eigenvalues (variances):', eigvals)\nprint('Top PC u1:', eigvecs[:, 0])\nprint('Explained variance ratio:', eigvals / eigvals.sum())\n"
+    },
+    ridge_bv: {
+      tab: "biasvar",
+      note: "<b>Bias-Variance &amp; Ridge λ:</b> Low polynomial degree underfits (high bias). High degree overfits noise (high variance). Adding Ridge penalty λ||w||² shrinks weights and lowers variance!",
+      py: "import numpy as np\nimport matplotlib.pyplot as plt\n\nrng = np.random.default_rng(1)\nx = np.linspace(-1, 1, 20)\ny = np.sin(np.pi * x) + rng.normal(0, 0.2, len(x))\nPhi = np.vander(x, 10)  # degree-9 polynomial\nfor lam, col in [(0.0, 'red'), (0.1, 'blue'), (2.0, 'green')]:\n    w = np.linalg.solve(Phi.T @ Phi + lam * np.eye(10), Phi.T @ y)\n    xg = np.linspace(-1, 1, 100)\n    plt.plot(xg, np.vander(xg, 10) @ w, label=f'lambda={lam}', color=col)\nplt.scatter(x, y, c='black', s=18); plt.ylim(-1.6, 1.6)\nplt.legend(); plt.title('Ridge Regularization (deg 9)')\nplt.tight_layout()\n"
+    }
+  };
+  let currentGuideKey = "xor";
 
   function renderTab() {
     const mountEl = document.getElementById("playgroundMount");
@@ -5668,6 +6177,27 @@ async function viewPlayground() {
       localStorage.setItem(activeTabKey, activeTab);
       renderTab();
     });
+  });
+
+  $app.querySelectorAll(".pg-guide-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const g = guideDefs[btn.dataset.guide];
+      if (!g) return;
+      currentGuideKey = btn.dataset.guide;
+      $app.querySelectorAll(".pg-guide-btn").forEach(b => b.classList.toggle("on", b === btn));
+      const noteEl = document.getElementById("pgGuideNote");
+      if (noteEl) noteEl.innerHTML = g.note;
+      if (g.ds) playDataset = generatePlayDataset(g.ds);
+      if (g.clf) playClassifier = g.clf;
+      activeTab = g.tab;
+      localStorage.setItem(activeTabKey, activeTab);
+      renderTab();
+    });
+  });
+
+  document.getElementById("pgRunPythonBtn")?.addEventListener("click", () => {
+    const g = guideDefs[currentGuideKey] || guideDefs.xor;
+    openPythonScratchpad(g.py);
   });
 
   renderTab();
@@ -6060,6 +6590,10 @@ async function viewMockExam(rest, q = {}) {
     activeExamSession = loadSavedExamSession();
   }
 
+  $app.innerHTML = withSidePanel(`<div id="mockMount"></div>`);
+  wireSidePanel("mock_exam_notes.md", "Mock Exam");
+  const mockMount = document.getElementById("mockMount");
+
   // Repair missing solutions on existing saved sessions
   if (activeExamSession && activeExamSession.questions) {
     for (const qItem of activeExamSession.questions) {
@@ -6080,7 +6614,7 @@ async function viewMockExam(rest, q = {}) {
     saveActiveExamSession(null);
     clearInterval(examTimerInterval);
 
-    $app.innerHTML = `
+    mockMount.innerHTML = `
       <div class="page mock-exam-page">
         <div class="mock-head card">
           <div class="mock-hero">
@@ -6197,7 +6731,7 @@ async function viewMockExam(rest, q = {}) {
       return `${m}:${rem < 10 ? "0" : ""}${rem}`;
     }
 
-    $app.innerHTML = `
+    mockMount.innerHTML = `
       <div class="page active-exam-page">
         <div class="exam-sticky-bar card">
           <div class="exam-bar-left">
@@ -6352,7 +6886,7 @@ async function viewMockExam(rest, q = {}) {
   const s = activeExamSession;
   const timeTakenMin = Math.round((s.totalSec - Math.max(0, s.remainingSec)) / 60);
 
-  $app.innerHTML = `
+  mockMount.innerHTML = `
     <div class="page exam-results-page">
       <div class="card exam-results-header">
         <div class="row">
@@ -6669,6 +7203,10 @@ async function viewFlashcards(rest, q = {}) {
   let deck = filterCards();
   let idx = 0;
 
+  $app.innerHTML = withSidePanel(`<div id="fcMount"></div>`);
+  wireSidePanel("flashcards_notes.md", "Flashcards");
+  const fcMount = document.getElementById("fcMount");
+
   function render() {
     deck = filterCards();
     if (idx >= deck.length) idx = Math.max(0, deck.length - 1);
@@ -6693,7 +7231,7 @@ async function viewFlashcards(rest, q = {}) {
     ].join("");
 
     if (!card) {
-      $app.innerHTML = `
+      fcMount.innerHTML = `
         <div class="page flashcards-page">
           <div class="flashcards-head">
             <div>
@@ -6726,7 +7264,7 @@ async function viewFlashcards(rest, q = {}) {
       ? `<span class="badge ${rev.rating === 4 ? "pill-accent" : rev.rating === 1 ? "pill-warn" : "pill-norm"}">Reps: ${rev.repetitions || 1} • Due: ${formatDueRelative(rev.due_date)}</span>`
       : `<span class="badge pill-norm">New Card</span>`;
 
-    $app.innerHTML = `
+    fcMount.innerHTML = `
       <div class="page flashcards-page">
         <div class="flashcards-head">
           <div>
