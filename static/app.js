@@ -3883,98 +3883,358 @@ const notesHiddenKey = () => `taskdashboard:${MOD.id}:notesHidden`;
 const notesHidden = () => loadPref(notesHiddenKey(), false);
 const notesToggle = () => `<button class="btn quiet" id="notesToggle" aria-controls="notesPanel" aria-expanded="${!notesHidden()}">${notesHidden() ? "Show notes" : "Hide notes"}</button>`;
 
-/* ---------- Voice-to-Text Dictation (Web Speech API) ---------- */
+/* ---------- Voice-to-Text Dictation (Web Speech API + Cross-Platform Whisper Wasm Fallback) ---------- */
+const WhisperRunner = (() => {
+  let worker = null;
+  let seq = 0;
+  const pending = new Map();
+  const listeners = new Set();
+  let state = "idle";
+  let detail = "";
+
+  function emit() {
+    for (const fn of listeners) {
+      try { fn({ state, detail }); } catch (_) {}
+    }
+  }
+
+  function ensureWorker() {
+    if (worker) return worker;
+    worker = new Worker("/whisper-worker.js", { type: "module" });
+    worker.onmessage = (ev) => {
+      const msg = ev.data || {};
+      if (msg.type === "status") {
+        state = msg.state;
+        detail = msg.detail || "";
+        emit();
+      } else if (msg.type === "result") {
+        const job = pending.get(msg.id);
+        if (job) {
+          pending.delete(msg.id);
+          job.resolve(msg);
+        }
+      }
+    };
+    worker.onerror = (err) => {
+      state = "error";
+      detail = err && err.message ? err.message : "Whisper worker error";
+      emit();
+      for (const [, job] of pending) {
+        job.resolve({ ok: false, error: detail });
+      }
+      pending.clear();
+    };
+    return worker;
+  }
+
+  return {
+    onStatus(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    preload() {
+      ensureWorker().postMessage({ type: "init" });
+    },
+    transcribe(float32Audio, language) {
+      const w = ensureWorker();
+      const id = ++seq;
+      return new Promise((resolve) => {
+        pending.set(id, { resolve });
+        w.postMessage({ type: "transcribe", id, audio: float32Audio, language }, [float32Audio.buffer]);
+      });
+    },
+  };
+})();
+
+async function decodeAndResampleTo16k(blob) {
+  const arrBuf = await blob.arrayBuffer();
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx();
+  try {
+    const decoded = await ctx.decodeAudioData(arrBuf);
+    const targetLen = Math.max(1, Math.ceil(decoded.duration * 16000));
+    const offline = new OfflineAudioContext(1, targetLen, 16000);
+    const src = offline.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offline.destination);
+    src.start(0);
+    const rendered = await offline.startRendering();
+    return rendered.getChannelData(0);
+  } finally {
+    try { await ctx.close(); } catch (_) {}
+  }
+}
+
 function wireVoiceToText(btn, textarea, onUpdate) {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRec) {
-    if (btn) {
-      btn.title = "Voice recognition requires Chrome, Edge, or a Chromium browser";
-      btn.onclick = () => alert("Voice dictation is supported in Google Chrome, Microsoft Edge, and Chromium-based browsers.");
+
+  const showVoiceMsg = (msg, isErr = false) => {
+    if (!btn) return;
+    let badge = btn.parentElement?.querySelector(".voice-status-msg");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "voice-status-msg";
+      btn.insertAdjacentElement("afterend", badge);
     }
-    return null;
-  }
+    badge.textContent = msg;
+    badge.classList.toggle("is-err", isErr);
+    badge.hidden = !msg;
+    if (msg) {
+      clearTimeout(badge._t);
+      badge._t = setTimeout(() => { badge.hidden = true; }, isErr ? 8000 : 3500);
+    }
+  };
 
   let recognition = null;
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let audioChunks = [];
   let isListening = false;
+  let mode = null; // "webspeech" | "whisper"
+  let userStopped = false;
+  let fatalError = false;
+  let restartTimer = null;
+  let interimStart = null;
+  let interimLen = 0;
 
-  function stop() {
-    if (recognition) {
-      try { recognition.stop(); } catch (_) {}
-    }
-    isListening = false;
-    btn?.classList.remove("is-listening");
+  function setUi(listening, labelOverride = null) {
+    isListening = listening;
+    btn?.classList.toggle("is-listening", listening);
     const lbl = btn?.querySelector(".voice-label");
-    if (lbl) lbl.textContent = "Dictate";
+    if (lbl) lbl.textContent = labelOverride || (listening ? "Listening…" : "Dictate");
     const icn = btn?.querySelector(".voice-icon");
-    if (icn) icn.textContent = "🎙️";
+    if (icn) icn.textContent = listening ? "🔴" : "🎙️";
+    if (!btn?.querySelector(".voice-label") && btn) {
+      btn.textContent = labelOverride || (listening ? "⏹ Stop recording" : "🎙️ Voice dictate");
+    }
   }
 
-  function start() {
-    try {
-      recognition = new SpeechRec();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = navigator.language || "en-US";
-
-      let finalTranscript = "";
-
-      recognition.onstart = () => {
-        isListening = true;
-        btn?.classList.add("is-listening");
-        const lbl = btn?.querySelector(".voice-label");
-        if (lbl) lbl.textContent = "Listening…";
-        const icn = btn?.querySelector(".voice-icon");
-        if (icn) icn.textContent = "🔴";
-      };
-
-      recognition.onresult = (e) => {
-        let interim = "";
-        for (let i = e.resultIndex; i < e.results.length; ++i) {
-          if (e.results[i].isFinal) {
-            finalTranscript += e.results[i][0].transcript + " ";
-          } else {
-            interim += e.results[i][0].transcript;
-          }
-        }
-        if (finalTranscript || interim) {
-          const textToInsert = (finalTranscript + (interim ? " " + interim : "")).trim();
-          if (textToInsert && textarea) {
-            const startPos = textarea.selectionStart ?? textarea.value.length;
-            const endPos = textarea.selectionEnd ?? textarea.value.length;
-            const val = textarea.value;
-            const prefix = (startPos > 0 && val[startPos - 1] !== " " && val[startPos - 1] !== "\n") ? " " : "";
-            textarea.value = val.slice(0, startPos) + prefix + textToInsert + val.slice(endPos);
-            textarea.selectionStart = textarea.selectionEnd = startPos + prefix.length + textToInsert.length;
-            textarea.dispatchEvent(new Event("input", { bubbles: true }));
-            finalTranscript = "";
-            if (onUpdate) onUpdate();
-          }
-        }
-      };
-
-      recognition.onerror = (err) => {
-        console.warn("Speech recognition error:", err);
-        stop();
-      };
-
-      recognition.onend = () => {
-        stop();
-      };
-
-      recognition.start();
-    } catch (e) {
-      console.warn("Failed to start speech recognition:", e);
-      stop();
+  function insertText(text, isFinal) {
+    if (!textarea) return;
+    const val = textarea.value;
+    if (interimStart === null) {
+      const sPos = textarea.selectionStart ?? val.length;
+      const ePos = textarea.selectionEnd ?? val.length;
+      const prefix = (sPos > 0 && val[sPos - 1] !== " " && val[sPos - 1] !== "\n") ? " " : "";
+      const ins = prefix + text;
+      textarea.value = val.slice(0, sPos) + ins + val.slice(ePos);
+      interimStart = sPos;
+      interimLen = ins.length;
+    } else {
+      const before = val.slice(0, interimStart);
+      const after = val.slice(interimStart + interimLen);
+      const prefix = (interimStart > 0 && before[interimStart - 1] !== " " && before[interimStart - 1] !== "\n") ? " " : "";
+      const ins = text ? (prefix + text) : "";
+      textarea.value = before + ins + after;
+      interimLen = ins.length;
     }
+    const caret = interimStart + interimLen;
+    textarea.selectionStart = textarea.selectionEnd = caret;
+    if (isFinal) {
+      interimStart = null;
+      interimLen = 0;
+    }
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    if (onUpdate) onUpdate();
+  }
+
+  function stop(manual = true) {
+    if (manual) userStopped = true;
+    clearTimeout(restartTimer);
+    if (recognition) {
+      try { recognition.onend = null; recognition.onerror = null; recognition.stop(); } catch (_) {}
+      recognition = null;
+    }
+    if (mode === "whisper" && mediaRecorder && mediaRecorder.state !== "inactive") {
+      try { mediaRecorder.stop(); } catch (_) {}
+      return; // onstop will finish transcription and reset UI
+    }
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => t.stop());
+      mediaStream = null;
+    }
+    interimStart = null;
+    interimLen = 0;
+    setUi(false);
+  }
+
+  async function startWhisperRecording() {
+    mode = "whisper";
+    audioChunks = [];
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      showVoiceMsg("Microphone recording is not supported in this browser.", true);
+      setUi(false);
+      return;
+    }
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      const msg = err?.name === "NotAllowedError"
+        ? "Microphone permission denied — allow mic access in browser settings."
+        : err?.name === "NotFoundError"
+          ? "No microphone found on this device."
+          : `Microphone error: ${err?.message || err}`;
+      showVoiceMsg(msg, true);
+      setUi(false);
+      return;
+    }
+
+    WhisperRunner.preload();
+    const unsub = WhisperRunner.onStatus(({ state, detail }) => {
+      if (state === "loading" || state === "transcribing") showVoiceMsg(detail, false);
+    });
+
+    mediaRecorder = new MediaRecorder(mediaStream);
+    mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
+    };
+    mediaRecorder.onstop = async () => {
+      if (mediaStream) {
+        mediaStream.getTracks().forEach((t) => t.stop());
+        mediaStream = null;
+      }
+      const blob = new Blob(audioChunks, { type: mediaRecorder?.mimeType || "audio/webm" });
+      audioChunks = [];
+      mediaRecorder = null;
+
+      if (!blob.size) {
+        unsub();
+        setUi(false);
+        return;
+      }
+      setUi(false, "Transcribing…");
+      if (btn) btn.disabled = true;
+      try {
+        const samples = await decodeAndResampleTo16k(blob);
+        const res = await WhisperRunner.transcribe(samples, navigator.language || "en");
+        if (res.ok && res.text) {
+          insertText(res.text, true);
+          showVoiceMsg(`Transcribed locally in ${(res.durationMs / 1000).toFixed(1)}s`, false);
+        } else if (!res.ok) {
+          showVoiceMsg(`Local Whisper error: ${res.error || "failed"}`, true);
+        } else {
+          showVoiceMsg("No speech detected.", false);
+        }
+      } catch (err) {
+        showVoiceMsg("Audio decode error: " + (err?.message || err), true);
+      } finally {
+        unsub();
+        if (btn) btn.disabled = false;
+        setUi(false);
+      }
+    };
+
+    mediaRecorder.start();
+    setUi(true, "Stop & Transcribe");
+    showVoiceMsg("Recording locally (Whisper)… click again when done.", false);
+  }
+
+  function startWebSpeechSession() {
+    if (userStopped || fatalError) return;
+    mode = "webspeech";
+    try {
+      const rec = new SpeechRec();
+      recognition = rec;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = navigator.language || "en-US";
+
+      rec.onstart = () => {
+        setUi(true);
+        showVoiceMsg("", false);
+      };
+
+      rec.onresult = (e) => {
+        let finalChunk = "";
+        let interimChunk = "";
+        for (let i = e.resultIndex; i < e.results.length; ++i) {
+          const t = e.results[i][0]?.transcript || "";
+          if (e.results[i].isFinal) finalChunk += t;
+          else interimChunk += t;
+        }
+        if (finalChunk.trim()) insertText(finalChunk.trim(), true);
+        if (interimChunk.trim()) insertText(interimChunk.trim(), false);
+      };
+
+      rec.onerror = (err) => {
+        const code = err?.error || "unknown";
+        if (code === "no-speech") return;
+        if (code === "aborted" && userStopped) return;
+
+        // Browser cloud speech unreachable -> automatically switch to offline Whisper Wasm!
+        if (code === "network" || code === "service-not-allowed") {
+          try { localStorage.setItem("taskdashboard:voice_engine", "whisper"); } catch (_) {}
+          try { rec.onend = null; rec.onerror = null; rec.stop(); } catch (_) {}
+          recognition = null;
+          showVoiceMsg("Browser speech unavailable — switching to local Whisper Wasm…", false);
+          startWhisperRecording();
+          return;
+        }
+
+        fatalError = true;
+        const msgs = {
+          "not-allowed": "Microphone permission blocked — allow mic in browser site settings.",
+          "audio-capture": "No microphone detected. Check your audio input device.",
+        };
+        showVoiceMsg(msgs[code] || `Dictation error: ${code}`, true);
+        stop(true);
+      };
+
+      rec.onend = () => {
+        recognition = null;
+        if (!userStopped && !fatalError && mode === "webspeech") {
+          restartTimer = setTimeout(() => startWebSpeechSession(), 180);
+        } else if (mode === "webspeech") {
+          setUi(false);
+        }
+      };
+
+      rec.start();
+    } catch (e) {
+      startWhisperRecording();
+    }
+  }
+
+  async function start() {
+    userStopped = false;
+    fatalError = false;
+    interimStart = null;
+    interimLen = 0;
+
+    let prefEngine = "";
+    try { prefEngine = localStorage.getItem("taskdashboard:voice_engine") || ""; } catch (_) {}
+
+    if (!SpeechRec || prefEngine === "whisper") {
+      await startWhisperRecording();
+      return;
+    }
+
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+      } catch (err) {
+        const name = err?.name || "";
+        const msg = name === "NotAllowedError"
+          ? "Microphone permission denied — allow mic access in browser settings."
+          : name === "NotFoundError"
+            ? "No microphone found on this device."
+            : `Microphone error: ${err?.message || name}`;
+        showVoiceMsg(msg, true);
+        stop(true);
+        return;
+      }
+    }
+    startWebSpeechSession();
   }
 
   btn?.addEventListener("click", (e) => {
     e.preventDefault();
-    if (isListening) stop();
+    if (isListening) stop(true);
     else start();
   });
 
-  return { stop, start };
+  return { stop: () => stop(true), start };
 }
 
 /* ---------- AI Tutor & Side Panel Tabs ---------- */
@@ -4220,7 +4480,9 @@ function wireNotesToggle() {
       } else if (tab === "python") {
         document.getElementById("pyScratchCode")?.focus();
       } else {
-        document.getElementById("noteText")?.focus();
+        const liveEd = document.getElementById("noteLiveEditor");
+        if (liveEd && !liveEd.hidden) liveEd.focus();
+        else document.getElementById("noteText")?.focus();
       }
     }
   });
@@ -4708,6 +4970,24 @@ async function sendAssistantMessage(text, container) {
   msgList.scrollTop = msgList.scrollHeight;
   const mdContainer = assistantEl.querySelector(".md");
 
+  let userScrolledUp = false;
+  const onUserScroll = () => {
+    const distFromBottom = msgList.scrollHeight - msgList.scrollTop - msgList.clientHeight;
+    if (distFromBottom > 40) userScrolledUp = true;
+    else if (distFromBottom < 16) userScrolledUp = false;
+  };
+  const onWheelOrTouch = (e) => {
+    if (e.type === "wheel" && e.deltaY < 0) userScrolledUp = true;
+    else onUserScroll();
+  };
+  msgList.addEventListener("scroll", onUserScroll, { passive: true });
+  msgList.addEventListener("wheel", onWheelOrTouch, { passive: true });
+  msgList.addEventListener("touchmove", onWheelOrTouch, { passive: true });
+
+  const scrollIfFollowing = () => {
+    if (!userScrolledUp) msgList.scrollTop = msgList.scrollHeight;
+  };
+
   isStreaming = true;
   currentAbortController = new AbortController();
   if (sendBtn) {
@@ -4741,8 +5021,9 @@ async function sendAssistantMessage(text, container) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let streamDone = false;
 
-    while (true) {
+    while (!streamDone) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -4753,7 +5034,10 @@ async function sendAssistantMessage(text, container) {
         for (const line of block.split("\n")) {
           if (line.startsWith("data: ")) {
             const raw = line.slice(6).trim();
-            if (raw === "[DONE]") break;
+            if (raw === "[DONE]") {
+              streamDone = true;
+              break;
+            }
             try {
               const parsed = JSON.parse(raw);
               if (parsed.grounding && parsed.grounding.length) {
@@ -4763,12 +5047,20 @@ async function sendAssistantMessage(text, container) {
               if (parsed.delta) {
                 assistantMsg.content += parsed.delta;
                 mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "") + '<span class="chat-cursor"></span>';
-                msgList.scrollTop = msgList.scrollHeight;
+                scrollIfFollowing();
+              }
+              if (parsed.done) {
+                streamDone = true;
+                break;
               }
             } catch (e) {}
           }
         }
+        if (streamDone) break;
       }
+    }
+    if (streamDone) {
+      try { await reader.cancel(); } catch (_) {}
     }
   } catch (err) {
     if (err.name === "AbortError") {
@@ -4777,6 +5069,9 @@ async function sendAssistantMessage(text, container) {
       assistantMsg.content += `\n\n⚠️ **Request failed:** ${err.message}`;
     }
   } finally {
+    msgList.removeEventListener("scroll", onUserScroll);
+    msgList.removeEventListener("wheel", onWheelOrTouch);
+    msgList.removeEventListener("touchmove", onWheelOrTouch);
     isStreaming = false;
     currentAbortController = null;
     if (sendBtn) {
@@ -4786,7 +5081,7 @@ async function sendAssistantMessage(text, container) {
     }
     mdContainer.innerHTML = renderMarkdown(assistantMsg.content, "");
     renderAssistantMsgActions(assistantEl, assistantMsg);
-    msgList.scrollTop = msgList.scrollHeight;
+    scrollIfFollowing();
     saveAssistantHistory();
   }
 }
@@ -4841,9 +5136,11 @@ async function notesPanel(path, title) {
   try { note = await api("note", { path }, { fresh: true }); } catch (e) { target.innerHTML = `<p class="status err">Notes could not be loaded: ${esc(e.message)}</p>`; return; }
   if (!note.enabled) { target.innerHTML = `<h2 id="notesTitle">Notes</h2><p class="muted small">Notes are off for this module. Add <code>"notes_dir"</code> to it in <code>config.json</code> and restart the server.</p>`; return; }
   let mtime = note.mtime, saved = note.text, timer = null, saving = false, preview = false;
+  let rawMode = loadPref("taskdashboard:notes_raw_mode", false);
   const fileName = note.file.split(/[\\/]/).pop();
   target.innerHTML = `<div class="row" style="gap:8px"><h2 id="notesTitle">Notes on ${esc(title)}</h2><span class="sp"></span>
       <button class="btn quiet voice-btn" id="noteVoiceBtn" title="Voice to text (Click to dictate)"><span class="voice-icon">🎙️</span> <span class="voice-label">Dictate</span></button>
+      <button class="btn quiet ${rawMode ? "on" : ""}" id="noteRawToggle" aria-pressed="${rawMode}" title="Switch between Obsidian Live Format and raw Markdown">${rawMode ? "Live" : "Raw MD"}</button>
       <button class="btn quiet" id="notePreview" aria-pressed="false">Preview</button></div>
     <p class="where">Saved in Obsidian (${note.vault ? `vault “${esc(note.vault)}”` : ""}) as <b>${esc(fileName)}</b>.${note.obsidian ? ` <a href="${esc(note.obsidian)}">Open in Obsidian</a>` : ""}</p>
     <div class="notes-toolbar" role="toolbar" aria-label="Notes formatting toolbar">
@@ -4856,15 +5153,224 @@ async function notesPanel(path, title) {
       <span class="sp"></span>
       <button type="button" class="notes-tool-btn ai-tool" id="organizeNotesBtn" title="Use local AI to clean up / organize your notes">✦ Clean with AI</button>
     </div>
-    <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write or speak what you want to remember: key intuition, formulas, questions for the tutorial…" spellcheck="true">${esc(note.text)}</textarea>
+    <div id="noteLiveEditor" class="note-live-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Notes on ${esc(title)}" data-placeholder="Write or speak what you want to remember: **Title** formats as you type…" ${rawMode ? "hidden" : ""}></div>
+    <textarea id="noteText" aria-label="Notes on ${esc(title)}" placeholder="Write or speak what you want to remember: key intuition, formulas, questions for the tutorial…" spellcheck="true" ${rawMode ? "" : "hidden"}>${esc(note.text)}</textarea>
     <div class="preview md" id="notePrev" hidden></div>
     <div class="notes-footer-row">
       <p class="status" id="noteStatus" role="status" aria-live="polite">${note.exists ? `Saved ${ago(note.mtime)}` : "Nothing saved yet. Notes save as you type."}</p>
       <span class="notes-word-count" id="notesWordCount">0 words</span>
     </div>`;
-  const ta = document.getElementById("noteText"), st = document.getElementById("noteStatus"), wc = document.getElementById("notesWordCount");
+  const ta = document.getElementById("noteText"), liveEl = document.getElementById("noteLiveEditor"), st = document.getElementById("noteStatus"), wc = document.getElementById("notesWordCount");
   if (!ta || !st) return;
   const setStatus = (text, cls = "") => { st.textContent = text; st.className = "status " + cls; };
+
+  function renderLiveMathHtml(tex, displayMode) {
+    const clean = String(tex || "").trim();
+    const attrTex = esc(clean);
+    let inner = esc(displayMode ? `$$${clean}$$` : `$${clean}$`);
+    if (window.katex && window.katex.renderToString) {
+      try {
+        inner = window.katex.renderToString(clean, { displayMode: !!displayMode, throwOnError: false });
+      } catch (_) {}
+    }
+    return `<span class="lp-math-rendered ${displayMode ? "is-display" : ""}" contenteditable="false" data-tex="${attrTex}" data-display="${displayMode ? "1" : "0"}" title="Click to edit LaTeX formula">${inner}</span>`;
+  }
+
+  function createLiveMathEl(tex, displayMode) {
+    const clean = String(tex || "").trim();
+    const span = document.createElement("span");
+    span.className = "lp-math-rendered" + (displayMode ? " is-display" : "");
+    span.setAttribute("contenteditable", "false");
+    span.dataset.tex = clean;
+    span.dataset.display = displayMode ? "1" : "0";
+    span.title = "Click to edit LaTeX formula";
+    if (window.katex && window.katex.renderToString) {
+      try {
+        span.innerHTML = window.katex.renderToString(clean, { displayMode: !!displayMode, throwOnError: false });
+        return span;
+      } catch (_) {}
+    }
+    span.textContent = displayMode ? `$$${clean}$$` : `$${clean}$`;
+    return span;
+  }
+
+  function inlineMdToLiveHtml(s) {
+    const mathTokens = [];
+    let masked = String(s || "").replace(/\$\$([^$\n]+?)\$\$/g, (_, tex) => {
+      const idx = mathTokens.length;
+      mathTokens.push(renderLiveMathHtml(tex, true));
+      return `\u0000MATH${idx}\u0000`;
+    });
+    masked = masked.replace(/(?<!\$)\$([^$\n]+?)\$(?!\$)/g, (_, tex) => {
+      const idx = mathTokens.length;
+      mathTokens.push(renderLiveMathHtml(tex, false));
+      return `\u0000MATH${idx}\u0000`;
+    });
+    let h = esc(masked);
+    h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    h = h.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    h = h.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+    h = h.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    h = h.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    h = h.replace(/\u0000MATH(\d+)\u0000/g, (_, idx) => mathTokens[Number(idx)] || "");
+    return h;
+  }
+
+  function markdownToLiveHtml(md) {
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let inFence = false, fenceLang = "", fenceLines = [];
+    for (const line of lines) {
+      if (!inFence && /^```(.*)$/.test(line)) {
+        inFence = true;
+        fenceLang = line.slice(3).trim();
+        fenceLines = [];
+        continue;
+      }
+      if (inFence) {
+        if (/^```\s*$/.test(line)) {
+          out.push(`<pre class="lp-code" data-lang="${esc(fenceLang)}"><code>${esc(fenceLines.join("\n"))}</code></pre>`);
+          inFence = false;
+        } else {
+          fenceLines.push(line);
+        }
+        continue;
+      }
+      if (/^###\s+(.*)$/.test(line)) out.push(`<div class="lp-line lp-h3">${inlineMdToLiveHtml(line.replace(/^###\s+/, "")) || "<br>"}</div>`);
+      else if (/^##\s+(.*)$/.test(line)) out.push(`<div class="lp-line lp-h2">${inlineMdToLiveHtml(line.replace(/^##\s+/, "")) || "<br>"}</div>`);
+      else if (/^#\s+(.*)$/.test(line)) out.push(`<div class="lp-line lp-h1">${inlineMdToLiveHtml(line.replace(/^#\s+/, "")) || "<br>"}</div>`);
+      else if (/^[-*]\s+(.*)$/.test(line)) out.push(`<div class="lp-line lp-li">${inlineMdToLiveHtml(line.replace(/^[-*]\s+/, "")) || "<br>"}</div>`);
+      else if (/^>\s+(.*)$/.test(line)) out.push(`<div class="lp-line lp-quote">${inlineMdToLiveHtml(line.replace(/^>\s+/, "")) || "<br>"}</div>`);
+      else out.push(`<div class="lp-line">${line ? inlineMdToLiveHtml(line) : "<br>"}</div>`);
+    }
+    if (inFence) {
+      out.push(`<pre class="lp-code" data-lang="${esc(fenceLang)}"><code>${esc(fenceLines.join("\n"))}</code></pre>`);
+    }
+    return out.length ? out.join("") : '<div class="lp-line"><br></div>';
+  }
+
+  function serializeInlineNode(node) {
+    if (node.nodeType === 3) return node.textContent.replace(/\u200B/g, "");
+    if (node.nodeType !== 1) return "";
+    if (node.classList?.contains("lp-math-rendered")) {
+      const tex = node.dataset.tex || "";
+      return node.dataset.display === "1" ? `$$${tex}$$` : `$${tex}$`;
+    }
+    const tag = node.tagName.toLowerCase();
+    if (tag === "br") return "";
+    let inner = "";
+    node.childNodes.forEach((c) => { inner += serializeInlineNode(c); });
+    if (tag === "strong" || tag === "b") return inner ? `**${inner}**` : "";
+    if (tag === "em" || tag === "i") return inner ? `*${inner}*` : "";
+    if (tag === "code") return inner ? `\`${inner}\`` : "";
+    if (tag === "del" || tag === "s") return inner ? `~~${inner}~~` : "";
+    return inner;
+  }
+
+  function liveHtmlToMarkdown(root) {
+    if (!root) return "";
+    const lines = [];
+    root.childNodes.forEach((node) => {
+      if (node.nodeType === 3) {
+        const t = node.textContent.replace(/\u200B/g, "");
+        if (t) lines.push(t);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === "pre" && node.classList.contains("lp-code")) {
+        const lang = node.dataset.lang || "";
+        lines.push("```" + lang + "\n" + (node.textContent || "") + "\n```");
+        return;
+      }
+      let inner = "";
+      node.childNodes.forEach((c) => { inner += serializeInlineNode(c); });
+      if (node.classList.contains("lp-h1") || tag === "h1") lines.push(`# ${inner}`);
+      else if (node.classList.contains("lp-h2") || tag === "h2") lines.push(`## ${inner}`);
+      else if (node.classList.contains("lp-h3") || tag === "h3") lines.push(`### ${inner}`);
+      else if (node.classList.contains("lp-li") || tag === "li") lines.push(`- ${inner}`);
+      else if (node.classList.contains("lp-quote") || tag === "blockquote") lines.push(`> ${inner}`);
+      else lines.push(inner);
+    });
+    return lines.join("\n").replace(/\n+$/, "");
+  }
+
+  let syncingFromLive = false;
+  function renderLiveFromTextarea() {
+    if (!liveEl) return;
+    liveEl.innerHTML = markdownToLiveHtml(ta.value);
+  }
+  renderLiveFromTextarea();
+
+  function applyLiveAutoFormat() {
+    if (!liveEl) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+    const range = sel.getRangeAt(0);
+    const node = range.startContainer;
+    if (!liveEl.contains(node) || node.nodeType !== 3) return;
+    const offset = range.startOffset;
+    const text = node.textContent;
+    const before = text.slice(0, offset);
+    const after = text.slice(offset);
+
+    // 1. Block prefix at start of line
+    const lineEl = node.parentElement?.closest(".lp-line");
+    if (lineEl && lineEl.firstChild === node && !lineEl.classList.contains("lp-h1") && !lineEl.classList.contains("lp-h2") && !lineEl.classList.contains("lp-h3") && !lineEl.classList.contains("lp-li") && !lineEl.classList.contains("lp-quote")) {
+      const bm = before.match(/^(#{1,3}|[-*>])\s$/);
+      if (bm) {
+        const pfx = bm[1];
+        const cls = pfx === "#" ? "lp-h1" : pfx === "##" ? "lp-h2" : pfx === "###" ? "lp-h3" : pfx === ">" ? "lp-quote" : "lp-li";
+        lineEl.className = `lp-line ${cls}`;
+        node.textContent = after;
+        const r = document.createRange();
+        r.setStart(node, 0);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        return;
+      }
+    }
+
+    // 2. Inline markdown & math auto-format (skip if already inside strong/em/code/math)
+    if (node.parentElement?.closest("strong, b, em, i, code, pre, .lp-math-rendered")) return;
+    const rules = [
+      { re: /\$\$([^$\n]+?)\$\$$/, make: (tex) => createLiveMathEl(tex, true) },
+      { re: /(?<!\$)\$([^$\n]+?)\$$/, make: (tex) => createLiveMathEl(tex, false) },
+      { re: /\*\*([^*\n]+)\*\*$/, tag: "strong" },
+      { re: /(?<!\*)\*([^*\n]+)\*$/, tag: "em" },
+      { re: /`([^`\n]+)`$/, tag: "code" },
+      { re: /~~([^~\n]+)~~$/, tag: "del" },
+    ];
+    for (const rule of rules) {
+      const m = before.match(rule.re);
+      if (m) {
+        const preText = before.slice(0, m.index);
+        let formattedEl;
+        if (rule.make) {
+          formattedEl = rule.make(m[1]);
+        } else {
+          formattedEl = document.createElement(rule.tag);
+          formattedEl.textContent = m[1];
+        }
+        const afterNode = document.createTextNode(after ? after : "\u200B");
+        const parent = node.parentNode;
+        if (preText) {
+          node.textContent = preText;
+          parent.insertBefore(formattedEl, node.nextSibling);
+        } else {
+          parent.replaceChild(formattedEl, node);
+        }
+        parent.insertBefore(afterNode, formattedEl.nextSibling);
+        const r = document.createRange();
+        r.setStart(afterNode, after ? 0 : 1);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        break;
+      }
+    }
+  }
 
   function updateWordCount() {
     if (!wc || !ta) return;
@@ -4875,12 +5381,40 @@ async function notesPanel(path, title) {
   updateWordCount();
 
   // Wire Voice-to-Text
-  wireVoiceToText(document.getElementById("noteVoiceBtn"), ta, updateWordCount);
+  wireVoiceToText(document.getElementById("noteVoiceBtn"), ta, () => {
+    renderLiveFromTextarea();
+    updateWordCount();
+  });
 
   // Wire Formatting Toolbar
   target.querySelectorAll(".notes-tool-btn[data-tool]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tool = btn.dataset.tool;
+      if (!rawMode && !preview && liveEl) {
+        liveEl.focus();
+        if (tool === "bold") {
+          document.execCommand("bold");
+        } else if (tool === "italic") {
+          document.execCommand("italic");
+        } else if (tool === "math") {
+          const selText = window.getSelection()?.toString()?.trim();
+          const mathEl = createLiveMathEl(selText || "\\lambda_1 \\le \\mathrm{Tr}(S)", !selText);
+          document.execCommand("insertHTML", false, mathEl.outerHTML + "\u200B");
+        } else if (tool === "list") {
+          document.execCommand("insertText", false, "- point");
+        } else if (tool === "task") {
+          const h = activeTaskContext ? `Exercise ${activeTaskContext.task_id}: ${activeTaskContext.task_title}` : `Note: ${title}`;
+          document.execCommand("insertHTML", false, `<div class="lp-line lp-h3">${esc(h)}</div><div class="lp-line"><br></div>`);
+        } else if (tool === "time") {
+          document.execCommand("insertText", false, `[${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}] `);
+        }
+        syncingFromLive = true;
+        ta.value = liveHtmlToMarkdown(liveEl);
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        syncingFromLive = false;
+        updateWordCount();
+        return;
+      }
       const sStart = ta.selectionStart, sEnd = ta.selectionEnd, val = ta.value;
       const sel = val.slice(sStart, sEnd);
       let ins = "", newPos = sEnd;
@@ -4989,14 +5523,89 @@ async function notesPanel(path, title) {
     if (ta.value !== saved && st.className.indexOf("err") < 0) schedule();
   }
   const schedule = () => { clearTimeout(timer); timer = setTimeout(save, 900); };
-  ta.addEventListener("input", () => { setStatus("Unsaved changes…"); schedule(); updateWordCount(); });
+  ta.addEventListener("input", () => {
+    if (!syncingFromLive) renderLiveFromTextarea();
+    setStatus("Unsaved changes…");
+    schedule();
+    updateWordCount();
+  });
   ta.addEventListener("blur", save);
   ta.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); } });
+
+  if (liveEl) {
+    liveEl.addEventListener("input", () => {
+      applyLiveAutoFormat();
+      syncingFromLive = true;
+      ta.value = liveHtmlToMarkdown(liveEl);
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      syncingFromLive = false;
+    });
+    liveEl.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        document.execCommand("bold");
+        liveEl.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        document.execCommand("italic");
+        liveEl.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        const sel = window.getSelection();
+        const curLine = sel?.anchorNode?.parentElement?.closest(".lp-line") || (sel?.anchorNode?.nodeType === 1 ? sel.anchorNode.closest(".lp-line") : null);
+        if (curLine && (curLine.classList.contains("lp-h1") || curLine.classList.contains("lp-h2") || curLine.classList.contains("lp-h3") || curLine.classList.contains("lp-quote"))) {
+          requestAnimationFrame(() => {
+            const nextSel = window.getSelection();
+            const newLine = nextSel?.anchorNode?.parentElement?.closest(".lp-line") || (nextSel?.anchorNode?.nodeType === 1 ? nextSel.anchorNode.closest(".lp-line") : null);
+            if (newLine && newLine !== curLine) newLine.className = "lp-line";
+          });
+        }
+      }
+    });
+    liveEl.addEventListener("click", (e) => {
+      const mathNode = e.target.closest(".lp-math-rendered");
+      if (!mathNode || !liveEl.contains(mathNode)) return;
+      const tex = mathNode.dataset.tex || "";
+      const raw = mathNode.dataset.display === "1" ? `$$${tex}$$` : `$${tex}$`;
+      const txtNode = document.createTextNode(raw);
+      mathNode.replaceWith(txtNode);
+      const sel = window.getSelection();
+      if (sel) {
+        const r = document.createRange();
+        r.setStart(txtNode, Math.max(0, raw.length - (mathNode.dataset.display === "1" ? 2 : 1)));
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    });
+    liveEl.addEventListener("blur", save);
+  }
+
+  document.getElementById("noteRawToggle")?.addEventListener("click", (e) => {
+    rawMode = !rawMode;
+    savePref("taskdashboard:notes_raw_mode", rawMode);
+    if (!rawMode) renderLiveFromTextarea();
+    if (!preview) {
+      if (liveEl) liveEl.hidden = rawMode;
+      ta.hidden = !rawMode;
+      (rawMode ? ta : liveEl)?.focus();
+    }
+    e.currentTarget.textContent = rawMode ? "Live" : "Raw MD";
+    e.currentTarget.classList.toggle("on", rawMode);
+    e.currentTarget.setAttribute("aria-pressed", String(rawMode));
+  });
+
   document.getElementById("notePreview").addEventListener("click", (e) => {
     preview = !preview;
     const pv = document.getElementById("notePrev");
     if (preview) { pv.innerHTML = renderMarkdown(ta.value || "_Nothing written yet._", ""); wirePythonRunners(pv); }
-    pv.hidden = !preview; ta.hidden = preview;
+    pv.hidden = !preview;
+    if (liveEl) liveEl.hidden = preview || rawMode;
+    ta.hidden = preview || !rawMode;
     e.currentTarget.textContent = preview ? "Edit" : "Preview"; e.currentTarget.setAttribute("aria-pressed", String(preview));
   });
   window.addEventListener("hashchange", save, { once: true });  // leaving the page saves what is left
@@ -7330,29 +7939,8 @@ async function viewMockExam(rest, q = {}) {
 
     // Voice dictation
     const dictBtn = document.getElementById("dictateBtn");
-    if (dictBtn && window.webkitSpeechRecognition) {
-      const rec = new window.webkitSpeechRecognition();
-      rec.continuous = true;
-      rec.interimResults = false;
-      let listening = false;
-      dictBtn.onclick = () => {
-        if (!listening) {
-          rec.start();
-          listening = true;
-          dictBtn.textContent = "⏹ Stop recording";
-          dictBtn.classList.add("pill-no");
-        } else {
-          rec.stop();
-          listening = false;
-          dictBtn.textContent = "🎙️ Voice dictate";
-          dictBtn.classList.remove("pill-no");
-        }
-      };
-      rec.onresult = (e) => {
-        const transcript = e.results[e.results.length - 1][0].transcript;
-        ta.value = (ta.value + " " + transcript).trim();
-        ta.dispatchEvent(new Event("input"));
-      };
+    if (dictBtn) {
+      wireVoiceToText(dictBtn, ta);
     }
 
     // Question navigation tabs
