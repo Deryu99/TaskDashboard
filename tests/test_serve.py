@@ -193,5 +193,96 @@ class TestServeCore(unittest.TestCase):
             server.server_close()
 
 
+class TestProjectEndpoints(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base_tmp = Path(self.tmp.name).resolve()
+        self.proj_root = base_tmp / "proj_root"
+        self.empty_root = base_tmp / "empty_root"
+        self.proj_root.mkdir(parents=True)
+        self.empty_root.mkdir(parents=True)
+
+        (self.proj_root / "README.md").write_text("# Demo Project\n\nIntro paragraph.\n", encoding="utf-8")
+        (self.proj_root / "docs" / "ml" / "results").mkdir(parents=True)
+        (self.proj_root / "docs" / "ml" / "results" / "2026-12-03_test.md").write_text("# ML Test Result\nDetails.\n", encoding="utf-8")
+
+        ml_ds = self.proj_root / "labelstudio" / "ml_dataset"
+        ml_ds.mkdir(parents=True)
+        (ml_ds / "split.json").write_text(json.dumps({
+            "seed": 42,
+            "per_group": {"train": 10, "val": 2, "test": 2},
+        }), encoding="utf-8")
+        (ml_ds / "all_labelled.json").write_text(json.dumps([
+            {
+                "pair_id": "p1",
+                "set": "annotations_2002_corrected",
+                "left_meta": "contract: C1\nfunction: f1",
+                "right_meta": "contract: C2\nfunction: f2",
+                "left_source": "function f1() {}",
+                "right_source": "function f2() {}",
+                "clone_type": "T3",
+                "relationship": "Functionally Equivalent",
+            },
+            {
+                "pair_id": "p2",
+                "set": "annotations_1000_batch_1.2.0",
+                "left_meta": "contract: C3\nfunction: f3",
+                "right_meta": "contract: C4\nfunction: f4",
+                "left_source": "function f3() {}",
+                "right_source": "function f4() {}",
+                "clone_type": "T3",
+                "relationship": "Functionally Related",
+            },
+        ]), encoding="utf-8")
+
+        prop_dir = self.proj_root / "reports" / "integrated_v4" / "proposals" / "batch_t3_003"
+        prop_dir.mkdir(parents=True)
+        (prop_dir / "selection_summary.json").write_text(json.dumps({"selected": 2000, "token_identical": 38}), encoding="utf-8")
+        roles_dir = self.proj_root / "reports" / "integrated_v4" / "t3_roles"
+        roles_dir.mkdir(parents=True)
+        (roles_dir / "summary.json").write_text(json.dumps({"pairs": 85870, "roles": {"eq_local": 2474}}), encoding="utf-8")
+
+        self.proj_mod = serve.Module(id="demo_proj", name="Demo Proj", type="project", root=self.proj_root)
+        self.empty_mod = serve.Module(id="empty_proj", name="Empty Proj", type="project", root=self.empty_root)
+        self._prev_modules = dict(serve.MODULES)
+        serve.MODULES = {"demo_proj": self.proj_mod, "empty_proj": self.empty_mod}
+
+    def tearDown(self):
+        serve.MODULES = self._prev_modules
+        serve._ctx.module = None
+        self.tmp.cleanup()
+
+    def test_project_overview_pairing_and_runs_populated(self):
+        serve._ctx.module = self.proj_mod
+        ov = serve.api_overview({})
+        self.assertEqual(ov["stats"]["total_labelled"], 2)
+        self.assertEqual(ov["stats"]["t3_equivalent_total"], 1)
+        self.assertEqual(len(ov["stats"]["batch_breakdown"]), 2)
+        self.assertEqual(len(ov["ml_results"]), 1)
+
+        pr = serve.api_pairing({})
+        self.assertEqual(len(pr["batches"]), 1)
+        self.assertEqual(pr["batches"][0]["kind"], "proposal")
+        self.assertEqual(pr["batches"][0]["pipeline"], "integrated_v4")
+        self.assertEqual(len(pr["t3_roles"]), 1)
+        self.assertEqual(pr["t3_roles"][0]["data"]["pairs"], 85870)
+
+        rn = serve.api_runs({})
+        self.assertEqual(rn["ml_total"], 2)
+        self.assertEqual(rn["ml_split"]["per_group"]["train"], 10)
+        self.assertTrue(any(d["path"].endswith("2026-12-03_test.md") for d in rn["ml_docs"]))
+
+    def test_project_endpoints_empty_repo_graceful(self):
+        serve._ctx.module = self.empty_mod
+        ov = serve.api_overview({})
+        self.assertEqual(ov["stats"]["llm_runs"], 0)
+        pr = serve.api_pairing({})
+        self.assertEqual(pr["batches"], [])
+        self.assertEqual(pr["t3_roles"], [])
+        rn = serve.api_runs({})
+        self.assertEqual(rn["runs"], [])
+        self.assertEqual(rn["ml_docs"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

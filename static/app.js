@@ -1759,7 +1759,7 @@ async function viewSettings() {
                   <span class="settings-path-status" id="mat_status_${idx}"></span>
                 </label>
                 <div class="settings-input-group">
-                  <input type="text" id="mod_mat_${idx}" class="mod-mat-input mono" data-idx="${idx}" value="${esc(materialsPath)}" placeholder="e.g. G:/My Drive/05_Uni/ML1 or ~/Documents/ML1">
+                  <input type="text" id="mod_mat_${idx}" class="mod-mat-input mono" data-idx="${idx}" value="${esc(materialsPath)}" placeholder="e.g. ~/Google Drive/Uni/Course1 or ~/Documents/Course1">
                   <button type="button" class="btn small settings-test-btn" data-target="mod_mat_${idx}" data-status="mat_status_${idx}">Test Path</button>
                 </div>
                 <span class="settings-hint">Points to your lecture PDFs, slides, and past exams (local directory or Google Drive / OneDrive sync folder).</span>
@@ -1772,7 +1772,7 @@ async function viewSettings() {
                 <span class="settings-path-status" id="notes_status_${idx}"></span>
               </label>
               <div class="settings-input-group">
-                <input type="text" id="mod_notes_${idx}" class="mod-notes-input mono" data-idx="${idx}" value="${esc(m.notes_dir)}" placeholder="e.g. G:/My Drive/04_Notes/obsidian/Obsidian-vault-1/ML1">
+                <input type="text" id="mod_notes_${idx}" class="mod-notes-input mono" data-idx="${idx}" value="${esc(m.notes_dir)}" placeholder="e.g. ~/Google Drive/Obsidian/Vault/Course1">
                 <button type="button" class="btn small settings-test-btn" data-target="mod_notes_${idx}" data-status="notes_status_${idx}">Test Path</button>
               </div>
               <span class="settings-hint">Where markdown notes are saved so they automatically sync into your Obsidian vault.</span>
@@ -2196,30 +2196,88 @@ document.addEventListener("keydown", (e) => {
 });
 
 /* ---------- Overview ---------- */
+const BATCH_SET_LABELS = {
+  annotations_2002: "Course baseline (2002)",
+  annotations_2002_corrected: "Course baseline (corrected)",
+  annotations_1000_batch_t3_001: "batch_t3_001 (hybrid 80% T3)",
+  "annotations_300_batch_1.1.0": "batch 1.1.0 (300 pairs)",
+  "annotations_1000_batch_1.2.0": "batch 1.2.0 (roles-hybrid)",
+};
+
+const AREA_FALLBACK = {
+  annotations: "Annotated dataset exports and working copies",
+  reports: "Generated pairing caches, batches, proposals, and T3 role summaries",
+  behaviour: "Slither behaviour card pilot and transformability checks",
+};
+
+function plainSummary(s, maxLen = 190) {
+  if (!s) return "";
+  let t = String(s)
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (t.length > maxLen) {
+    t = t.slice(0, maxLen).replace(/\s+\S*$/, "") + "…";
+  }
+  return t;
+}
+
 async function viewOverview() {
   const o = await api("overview");
-  const s = o.stats;
-  const area = (a) => `<a class="card" href="${a.readme ? "#/docs/" + a.readme : "#/files/" + a.path}">
-      <h3>${esc(a.name)}/</h3><div class="muted small">${esc(a.summary || a.title)}</div></a>`;
+  const s = o.stats || {};
+  const area = (a) => {
+    const desc = plainSummary(a.summary) || AREA_FALLBACK[a.name] || plainSummary(a.title);
+    return `<a class="card" href="${a.readme ? "#/docs/" + a.readme : "#/files/" + a.path}">
+      <h3>${esc(a.name)}/</h3><div class="muted small">${esc(desc)}</div></a>`;
+  };
+  const totalPairs = s.total_labelled || s.course_pairs;
+  const splitTotal = s.ml_split && s.ml_split.per_group
+    ? (s.ml_split.per_group.train + s.ml_split.per_group.val + s.ml_split.per_group.test) * 6
+    : null;
+  const latestMeeting = (o.meetings || [])[0];
+  const m1Banner = totalPairs ? `<div class="m1-banner">
+      <div class="m1-banner-text">
+        <div class="m1-banner-title">Milestone 1 presentation · Tue, 8 Dec</div>
+        <div class="muted small">${fmt(totalPairs)} labelled pairs (${fmt(s.t3_equivalent_total)} T3 Functionally Equivalent), ${fmt(s.unique_functions)} unique Solidity functions${splitTotal ? `, ${fmt(splitTotal)}-pair leak-free balanced ML split` : ""}.</div>
+      </div>
+      <div class="m1-banner-actions">
+        <a class="btn primary" href="#/pairing?tab=story">Pairing story &amp; M1 prep</a>
+        <a class="btn" href="#/experiments?tab=ml">ML benchmarks</a>
+        ${latestMeeting ? `<a class="btn" href="#/docs/${latestMeeting.path}">Latest weekly</a>` : ""}
+      </div>
+    </div>` : "";
+  const cloneData = s.all_clone_types || s.clone_types;
+  const t3Rels = s.t3_relationships && Object.keys(s.t3_relationships).length
+    ? `<h4 class="muted small" style="margin:14px 0 6px">T3 relationship split</h4>${bars(s.t3_relationships, { order: ["Functionally Equivalent", "Functionally Related", "Left function has added functionality", "Right function has added functionality", "Similar code structure but different functionalities"], color: (k) => k === "Functionally Equivalent" ? "var(--green)" : "var(--accent)" })}`
+    : "";
+  const batchRows = Array.isArray(s.batch_breakdown) && s.batch_breakdown.length
+    ? `<div class="tbl-wrap" style="margin-top:8px"><table><thead><tr><th>Batch</th><th class="num">Pairs</th><th class="num">T3</th><th class="num">T3-Eq</th><th class="num">Eq / T3</th></tr></thead><tbody>
+        ${s.batch_breakdown.map((b) => `<tr><td>${esc(BATCH_SET_LABELS[b.set] || b.set)}</td><td class="num">${fmt(b.total)}</td><td class="num">${fmt(b.t3)}</td><td class="num"><b>${fmt(b.t3_eq)}</b></td><td class="num">${b.t3 ? pct(b.t3_eq_of_t3, 1) : "–"}</td></tr>`).join("")}
+      </tbody></table></div><div class="row" style="margin-top:10px"><a class="small" href="#/pairing?tab=story">See full pairing evolution &amp; challenges</a></div>`
+    : '<p class="muted small">No batch breakdown available yet.</p>';
   $app.innerHTML = `<div class="page">
     <div class="hero"><div><h1>${esc(o.project)}</h1><p class="muted" style="max-width:760px;margin:0">${esc(o.intro)}</p></div></div>
+    ${m1Banner}
     <div class="grid g4">
-      ${stat(s.course_pairs, "Course pairs (annotations_2002)", "#/data")}
-      ${stat(s.unique_functions, "Unique functions in the catalogue", "#/pairing")}
+      ${stat(totalPairs, s.total_labelled ? "Total labelled pairs" : "Course pairs (annotations_2002)", "#/data")}
+      ${stat(s.t3_equivalent_total, "T3 Functionally Equivalent", "#/pairing?tab=story")}
+      ${stat(s.unique_functions, "Unique functions in catalogue", "#/pairing?tab=candidates")}
+      ${splitTotal != null ? stat(splitTotal, "Balanced ML split pairs", "#/experiments?tab=ml") : stat(s.pair_datasets, "Pair datasets found", "#/data")}
       ${stat(s.corrections, "Label corrections recorded", "#/files/" + (o.repo ? o.repo + "/" : "") + "labelstudio/corrected/changes.csv")}
-      ${stat(s.llm_runs, "LLM labelling runs", "#/experiments")}
-      ${stat(s.pair_datasets, "Pair datasets found", "#/data")}
+      ${stat(s.llm_runs, "LLM labelling runs", "#/experiments?tab=llm")}
     </div>
     <div class="grid g2" style="margin-top:14px">
-      <div class="card"><h3>Course labels by clone type</h3>${s.clone_types ? bars(s.clone_types, { order: ["T1", "T2", "T3", "T4", "Not clones"] }) : '<p class="muted">No annotations_2002.json found.</p>'}</div>
-      <div class="card"><h3>Weekly meetings</h3><ul class="list">${o.meetings.map((m) => `<li><a href="#/docs/${m.path}">${esc(m.title)}</a></li>`).join("") || '<li class="muted">None yet</li>'}</ul></div>
+      <div class="card"><h3>All labelled pairs by clone type</h3>${cloneData ? bars(cloneData, { order: ["T1", "T2", "T3", "T4", "Not clones"] }) : '<p class="muted">No labelled datasets found.</p>'}${t3Rels}</div>
+      <div class="card"><h3>T3-Equivalent yield across batches</h3>${batchRows}</div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><h3>Weekly meetings</h3><ul class="list">${o.meetings.map((m) => `<li><div style="min-width:0"><a href="#/docs/${m.path}"><b>${esc(m.title)}</b></a>${m.summary ? `<div class="muted small">${esc(plainSummary(m.summary, 160))}</div>` : ""}</div></li>`).join("") || '<li class="muted">None yet</li>'}</ul></div>
+      <div class="card"><h3>Recent ML &amp; experiment docs</h3><ul class="list">${(o.ml_results || []).slice(0, 6).map((d) => `<li><a href="#/docs/${d.path}">${esc(d.title)}</a><span class="sp"></span><span class="badge pill-accent">ML</span></li>`).join("")}${o.recent.slice(0, 6).map((d) => `<li><a href="#/docs/${d.path}">${esc(d.title)}</a><span class="sp"></span><span class="muted small">${ago(d.mtime)}</span></li>`).join("")}</ul></div>
     </div>
     <h2>Project areas</h2>
     <div class="grid g3">${o.areas.map(area).join("")}</div>
-    <div class="grid g2" style="margin-top:28px">
-      <div class="card"><h3>Recently changed docs</h3><ul class="list">${o.recent.map((d) => `<li><a href="#/docs/${d.path}">${esc(d.title)}</a><span class="sp"></span><span class="muted small">${ago(d.mtime)}</span></li>`).join("")}</ul></div>
-      <div class="card"><h3>Recent commits</h3><ul class="list">${o.git.map((g) => `<li><span class="mono muted">${esc(g.hash)}</span><span>${esc(g.subject)}</span><span class="sp"></span><span class="muted small" style="white-space:nowrap">${esc(g.author)} · ${esc(g.date)}</span></li>`).join("") || '<li class="muted">No git history</li>'}</ul></div>
-    </div>
+    <div class="card" style="margin-top:20px"><h3>Recent commits</h3><ul class="list">${o.git.map((g) => `<li><span class="mono muted">${esc(g.hash)}</span><span>${esc(g.subject)}</span><span class="sp"></span><span class="muted small" style="white-space:nowrap">${esc(g.author)} · ${esc(g.date)}</span></li>`).join("") || '<li class="muted">No git history</li>'}</ul></div>
     <p class="muted small" style="margin-top:26px">Showing files under <span class="mono">${esc(o.root)}</span>. Pages read the files live; reload to see changes.</p>
   </div>`;
 }
@@ -2233,11 +2291,11 @@ function groupDocs(docs) {
     let g;
     if (MOD.type === "course") g = parts.length === 1 ? "Course folder" : parts.slice(0, -1).join(" / ");
     else if (parts.length === 1) g = "Project root";
-    else if (parts[1] === "docs") g = parts.length > 3 ? "docs / " + parts[2] : "docs";
+    else if (parts[1] === "docs") g = parts.length > 3 ? parts.slice(1, -1).join(" / ") : "docs";
     else g = parts.slice(1, -1).join(" / ") || parts[0];
     (groups[g] = groups[g] || []).push(d);
   }
-  const order = ["docs", "docs / meetings", "docs / experiments", "docs / pairing"];
+  const order = ["docs", "docs / meetings", "docs / pairing", "docs / experiments", "docs / ml", "docs / ml / results", "labelstudio / review"];
   return Object.entries(groups).sort((a, b) => {
     const ia = order.indexOf(a[0]), ib = order.indexOf(b[0]);
     return (ia < 0 ? 50 : ia) - (ib < 0 ? 50 : ib) || a[0].localeCompare(b[0]);
@@ -2267,7 +2325,7 @@ async function viewDocs(path, q) {
   }
   const f = await api("file", { path });
   const side = groupDocs(docs).map(([g, list]) => `<div class="grp">${esc(g)}</div>` +
-    list.sort((a, b) => g.includes("meetings") || g.includes("experiments") ? b.path.localeCompare(a.path) : a.path.localeCompare(b.path))
+    list.sort((a, b) => g.includes("meetings") || g.includes("experiments") || g.includes("results") ? b.path.localeCompare(a.path) : a.path.localeCompare(b.path))
       .map((d) => `<a href="#/docs/${d.path}" class="${d.path === path ? "on" : ""}" title="${esc(d.path)}">${esc(d.title)}</a>`).join("")).join("");
   const crumbs = path.split("/").map((p, i, arr) => i === arr.length - 1 ? `<span>${esc(p)}</span>` : `<a href="#/files/${arr.slice(0, i + 1).join("/")}">${esc(p)}</a>`).join(" / ");
   const body = renderMarkdown(f.text || "", path);
@@ -2506,12 +2564,54 @@ async function viewPair(_, q) {
 
 /* ---------- Experiments ---------- */
 async function viewExperiments(_, q) {
-  const { runs, reports } = await api("runs");
-  const expReadme = reports.find((r) => r.path.endsWith("experiments/README.md"));
+  const { runs, reports, ml_docs: mlDocs = [], ml_split: mlSplit, ml_total: mlTotal } = await api("runs");
+  const tab = q.tab || "llm";
+  const tabBar = `<div class="tabs">
+    <a href="#/experiments?tab=llm" class="${tab === "llm" ? "on" : ""}">LLM labelling</a>
+    <a href="#/experiments?tab=ml" class="${tab === "ml" ? "on" : ""}">ML benchmarks</a>
+  </div>`;
+
+  if (tab === "ml") {
+    const pg = mlSplit && mlSplit.per_group ? mlSplit.per_group : null;
+    const splitCard = pg ? `<div class="card">
+        <h3>Balanced leak-free ML split <span class="badge pill-ok">Ready</span></h3>
+        <p class="muted small">6 balanced groups (T3 Equivalent, T3 Added, T3 Related, T3 Different, T1/T2 Equivalent, Not clones), grouped by contract so no contract or function copy leaks across splits.</p>
+        <div class="grid g4" style="margin-top:10px">
+          <div class="stat"><div class="v">${fmt(pg.train * 6)}</div><div class="l">Train (${fmt(pg.train)}/group)</div></div>
+          <div class="stat"><div class="v">${fmt(pg.val * 6)}</div><div class="l">Validation (${fmt(pg.val)}/group)</div></div>
+          <div class="stat"><div class="v">${fmt(pg.test * 6)}</div><div class="l">Test (${fmt(pg.test)}/group)</div></div>
+          <div class="stat"><div class="v">${fmt(mlTotal)}</div><div class="l">Total labelled pool</div></div>
+        </div>
+      </div>` : `<div class="card"><h3>ML dataset split</h3><p class="muted small">Balanced split metadata (<span class="mono">labelstudio/ml_dataset/split.json</span>) is generated on <span class="mono">main</span> via <span class="mono">make_ml_dataset.py</span>.${mlTotal ? ` Current branch has ${fmt(mlTotal)} labelled pairs.` : ""}</p></div>`;
+
+    const benchCard = `<div class="card" style="margin-top:14px">
+      <h3>Balanced test benchmark (192 pairs, mean over 3 seeds)</h3>
+      <p class="muted small">Evaluated on leak-free test split (32 T3 Equivalent vs 160 negatives). Indel is the name-masked token baseline.</p>
+      <div class="tbl-wrap" style="margin-top:10px"><table>
+        <thead><tr><th>Model</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1</th><th class="num">F1 on T3</th><th class="num">AUC</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td><b>Indel baseline</b></td><td class="num">0.73</td><td class="num">0.75</td><td class="num"><b>0.74</b></td><td class="num"><b>0.51</b></td><td class="num"><b>0.87</b></td><td class="small muted">17/32 T3-Eq found, 18/128 negatives accepted</td></tr>
+          <tr><td>Bi-encoder (UniXcoder)</td><td class="num">0.50</td><td class="num">0.80</td><td class="num">0.62</td><td class="num">0.45</td><td class="num">0.78</td><td class="small muted">Zero-shot; paired with Indel lifts T3 R@10 0.73 → 0.83–0.87</td></tr>
+          <tr><td>Cross-encoder (UniXcoder)</td><td class="num">0.64</td><td class="num"><b>0.80</b></td><td class="num">0.70</td><td class="num"><b>0.51</b></td><td class="num"><b>0.87</b></td><td class="small muted">22/32 T3-Eq found, 31/128 negatives accepted; overfits after 1–2 epochs</td></tr>
+        </tbody>
+      </table></div>
+    </div>`;
+
+    const pretrainCard = `<div class="timeline-item is-win" style="margin-top:14px">
+      <div class="tl-head"><h3>Solidity pre-training for UniXcoder (MLM, Dec 3)</h3><span class="badge pill-ok">Completed</span></div>
+      <p>Trained masked-language-modelling (MLM) on 100k leak-free Solidity catalogue functions on Google Colab T4 GPU: check loss dropped <b>11.63 → 0.467</b> across two consistent runs. Fine-tuning the cross-encoder on this Solidity-adapted encoder is the next benchmark step.</p>
+    </div>`;
+
+    const docsGrid = mlDocs.length ? `<h2>ML reports &amp; notes</h2><div class="grid g3">${mlDocs.map((d) => `<a class="card" href="#/docs/${d.path}"><h3>${esc(d.title)}</h3><div class="muted small mono">${esc(d.path)}</div></a>`).join("")}</div>` : "";
+
+    $app.innerHTML = `<div class="page"><h1>Experiments</h1><p class="muted">Model benchmarks, Solidity pre-training, and leak-free ML dataset splits.</p>${tabBar}${splitCard}${benchCard}${pretrainCard}${docsGrid}</div>`;
+    return;
+  }
+
   const rows = runs.flatMap((r) => r.scores.map((s) => ({ ...s, run: r })));
   const metric = (v) => `<div class="row" style="gap:8px;flex-wrap:nowrap"><span class="track" style="flex:1;height:8px;border-radius:5px;background:var(--panel2);min-width:60px;overflow:hidden"><span style="display:block;height:100%;width:${(v || 0) * 100}%;background:${v >= 0.97 ? "var(--good)" : v >= 0.9 ? "var(--accent)" : "var(--warn)"}"></span></span><b style="min-width:52px;text-align:right">${pct(v)}</b></div>`;
   const sel = q.run || (runs.find((r) => r.has_pairs) || {}).path;
-  $app.innerHTML = `<div class="page"><h1>Experiments</h1><p class="muted">LLM labelling runs on fixed pair lists. Scores are read from each run's <span class="mono">run.json</span>.</p>
+  $app.innerHTML = `<div class="page"><h1>Experiments</h1><p class="muted">LLM labelling runs on fixed pair lists and model benchmarks.</p>${tabBar}
     <div class="tbl-wrap" style="margin-top:16px"><table><thead><tr><th>Started</th><th>Model</th><th>Setup</th><th>Prompts</th><th class="num">Pairs</th><th style="width:170px">Clone type acc.</th><th style="width:170px">Relationship acc.</th><th class="num">Macro F1 (C / R)</th><th class="num">Req./pair</th><th class="num">Median s</th><th class="num">Tokens in / out</th><th></th></tr></thead><tbody>
     ${rows.map((s) => `<tr><td class="small">${esc((s.run.started || "").slice(0, 16).replace("T", " "))}</td><td>${esc(s.run.model)}</td><td><b>${esc(s.setup)}</b></td><td class="mono small">${esc(s.run.prompts)}</td>
       <td class="num">${fmt(s.pairs)}</td><td>${metric(s.clone_accuracy)}</td><td>${metric(s.relationship_accuracy)}</td>
@@ -2524,8 +2624,8 @@ async function viewExperiments(_, q) {
       <label class="small muted"><input type="checkbox" id="onlyMiss" ${q.miss === "1" ? "checked" : ""}> only disagreements</label><span class="sp"></span><span id="runInfo" class="muted small"></span></div>
     <div id="runPairs"><div class="loading">Loading…</div></div></div>`;
   const runSel = document.getElementById("runSel");
-  if (runSel) runSel.onchange = () => (location.hash = `#/experiments?run=${enc(runSel.value)}${q.miss === "1" ? "&miss=1" : ""}`);
-  document.getElementById("onlyMiss").onchange = (e) => (location.hash = `#/experiments?run=${enc(sel || "")}${e.target.checked ? "&miss=1" : ""}`);
+  if (runSel) runSel.onchange = () => (location.hash = `#/experiments?tab=llm&run=${enc(runSel.value)}${q.miss === "1" ? "&miss=1" : ""}`);
+  document.getElementById("onlyMiss").onchange = (e) => (location.hash = `#/experiments?tab=llm&run=${enc(sel || "")}${e.target.checked ? "&miss=1" : ""}`);
   if (!sel) { document.getElementById("runPairs").innerHTML = '<div class="empty">No run with per-pair results.</div>'; return; }
   const { rows: pr } = await api("run_pairs", { path: sel });
   const setups = [...new Set(pr.flatMap((r) => Object.keys(r.setups)))];
@@ -2544,20 +2644,220 @@ async function viewExperiments(_, q) {
 async function viewPairing(_, q) {
   const p = await api("pairing");
   const docs = (await api("docs")).docs.filter((d) => d.path.includes("docs/pairing/") || d.path.endsWith("pairing/README.md"));
-  const tab = q.tab || "batches";
+  const tab = q.tab || "story";
   const kv = (o) => `<dl class="meta-kv">${Object.entries(o || {}).filter(([, v]) => typeof v !== "object").map(([k, v]) => `<dt>${esc(k.replace(/_/g, " "))}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+  const storyDocs = p.story_docs || {};
+  const docLink = (key, label) => storyDocs[key] ? `<a class="btn" href="#/docs/${storyDocs[key]}">${esc(label)}</a>` : "";
+
+  const renderBatchCard = (b) => {
+    const v = b.verification || {}, s = b.selection_summary || {};
+    const kindBadge = b.kind === "proposal"
+      ? `<span class="badge pill-accent">proposal</span>`
+      : `<span class="badge pill-muted">batch</span>`;
+    return `<div class="card"><div class="row"><h3 style="margin:0">${esc(b.name)}</h3>${kindBadge}${b.pipeline ? `<span class="badge">${esc(b.pipeline)}</span>` : ""}${v.status ? `<span class="badge ${v.status === "passed" ? "pill-ok" : "pill-no"}">verification ${esc(v.status)}</span>` : ""}<span class="sp"></span><a href="#/files/${b.path}" class="small">files</a></div>
+      <div class="grid" style="grid-template-columns:repeat(3,1fr);margin:12px 0">${[["Selected", s.selected], ["Unique functions", v.unique_selected_functions], ["Token-identical", s.token_identical]].map(([l, x]) => `<div class="stat"><div class="v" style="font-size:20px">${fmt(x)}</div><div class="l">${l}</div></div>`).join("")}</div>
+      ${v.source_counts ? `<h4 class="muted small" style="margin:8px 0 4px">By candidate source</h4>${bars(v.source_counts, { color: () => "var(--accent)" })}` : ""}
+      ${s.realized_strata ? `<details style="margin-top:10px"><summary class="small muted" style="cursor:pointer">Strata (${Object.keys(s.realized_strata).length})</summary><div style="margin-top:8px">${bars(s.realized_strata, { color: () => "var(--t3)" })}</div></details>` : ""}
+      <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Reuse limits &amp; checks</summary><div style="margin-top:8px">${kv(s)}${v.independent_score_checks ? `<div class="small" style="margin-top:6px">${Object.entries(v.independent_score_checks).map(([k, c]) => `<div><span class="mono">${esc(k)}</span>: ${fmt(c.checked)} checked, max error ${c.maximum_absolute_error != null ? Number(c.maximum_absolute_error).toExponential(1) : "–"}</div>`).join("")}</div>` : ""}</div></details>
+      <div class="row" style="margin-top:10px">${b.files.includes("tasks.unlabeled.json") ? `<a class="btn" href="#/data?ds=${enc(b.path + "/tasks.unlabeled.json")}">Browse pairs</a>` : ""}${p.dashboards.find((d) => d.name === b.name) ? `<a class="btn" href="#/pairing?tab=dash&d=${enc(b.name)}">Score dashboard</a>` : ""}</div></div>`;
+  };
+
   let body = "";
-  if (tab === "batches") {
-    body = p.batches.length ? `<div class="grid g2">${p.batches.map((b) => {
-      const v = b.verification || {}, s = b.selection_summary || {};
-      return `<div class="card"><div class="row"><h3 style="margin:0">${esc(b.name)}</h3>${v.status ? `<span class="badge ${v.status === "passed" ? "pill-ok" : "pill-no"}">verification ${esc(v.status)}</span>` : ""}<span class="sp"></span><a href="#/files/${b.path}" class="small">files</a></div>
-        <div class="grid" style="grid-template-columns:repeat(3,1fr);margin:12px 0">${[["Selected", s.selected], ["Unique functions", v.unique_selected_functions], ["Token-identical", s.token_identical]].map(([l, x]) => `<div class="stat"><div class="v" style="font-size:20px">${fmt(x)}</div><div class="l">${l}</div></div>`).join("")}</div>
-        ${v.source_counts ? `<h4 class="muted small" style="margin:8px 0 4px">By candidate source</h4>${bars(v.source_counts, { color: () => "var(--accent)" })}` : ""}
-        ${s.realized_strata ? `<details style="margin-top:10px"><summary class="small muted" style="cursor:pointer">Strata (${Object.keys(s.realized_strata).length})</summary><div style="margin-top:8px">${bars(s.realized_strata, { color: () => "var(--t3)" })}</div></details>` : ""}
-        <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Reuse limits & checks</summary><div style="margin-top:8px">${kv(s)}${v.independent_score_checks ? `<div class="small" style="margin-top:6px">${Object.entries(v.independent_score_checks).map(([k, c]) => `<div><span class="mono">${esc(k)}</span>: ${fmt(c.checked)} checked, max error ${c.maximum_absolute_error != null ? Number(c.maximum_absolute_error).toExponential(1) : "–"}</div>`).join("")}</div>` : ""}</div></details>
-        <div class="row" style="margin-top:10px">${b.files.includes("tasks.unlabeled.json") ? `<a class="btn" href="#/data?ds=${enc(b.path + "/tasks.unlabeled.json")}">Browse pairs</a>` : ""}${p.dashboards.find((d) => d.name === b.name) ? `<a class="btn" href="#/pairing?tab=dash&d=${enc(b.name)}">Score dashboard</a>` : ""}</div></div>`;
-    }).join("")}</div>` : '<div class="empty">No batches under reports/. Generate them with <span class="mono">pairing/build_dataset.py</span>.</div>';
+  if (tab === "story") {
+    const mlSum = p.ml_summary || {};
+    const breakdown = Array.isArray(mlSum.batch_breakdown) ? mlSum.batch_breakdown : [];
+    const roleEntry = (p.t3_roles || []).find((r) => !r.superseded) || (p.t3_roles || [])[0];
+    const roleData = roleEntry ? roleEntry.data : null;
+    const eqPoolCount = roleData && roleData.roles
+      ? (roleData.roles.eq_operator || 0) + (roleData.roles.eq_local || 0) + (roleData.roles.eq_subtle || 0)
+      : null;
+
+    const liveTable = breakdown.length ? `<div class="card" style="margin-top:12px">
+      <h3>Live dataset progression on disk</h3>
+      <div class="tbl-wrap" style="margin-top:8px"><table>
+        <thead><tr><th>Set</th><th class="num">Pairs</th><th class="num">T3 pairs</th><th class="num">T3 Equivalent</th><th class="num">Eq / T3</th><th class="num">Eq / Total</th></tr></thead>
+        <tbody>${breakdown.map((b) => `<tr><td>${esc(BATCH_SET_LABELS[b.set] || b.set)}</td><td class="num">${fmt(b.total)}</td><td class="num">${fmt(b.t3)}</td><td class="num"><b>${fmt(b.t3_eq)}</b></td><td class="num">${b.t3 ? pct(b.t3_eq_of_t3, 1) : "–"}</td><td class="num">${pct(b.t3_eq_of_total, 1)}</td></tr>`).join("")}</tbody>
+      </table></div></div>` : "";
+
+    body = `
+      <div class="m1-banner">
+        <div class="m1-banner-text">
+          <div class="m1-banner-title">How we pair Solidity functions (Milestone 1)</div>
+          <div class="muted small">Goal: turn 3.42M raw contract occurrences into verified, non-leaking annotation batches rich in <b>T3 Functionally Equivalent</b> pairs and hard look-alike negatives.</div>
+        </div>
+        <div class="m1-banner-actions">
+          ${docLink("design", "Design doc")}
+          ${docLink("history", "Research history")}
+          ${docLink("batch_t3_003", "T3 roles report")}
+          ${docLink("latest_weekly", "Weekly notes")}
+        </div>
+      </div>
+
+      <h2>1. End-to-end pairing pipeline</h2>
+      <div class="story-flow">
+        <div class="flow-step"><div class="step-num">Step 1 · Catalogue</div><h3>Clean &amp; deduplicate</h3><p>3,421,085 raw occurrences → <b>333,937</b> unique implementations (drops interfaces, declarations, exact copies).</p></div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-step"><div class="step-num">Step 2 · Stage A</div><h3>Propose candidates</h3><p><span class="mono">hash-groups</span> (T1/T2) + <span class="mono">similar</span> (MinHash LSH, behaviour fingerprint, Indel ≥ 0.65) + <span class="mono">t3-roles</span>.</p></div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-step"><div class="step-num">Step 3 · Stage B</div><h3>Freeze 5 scores</h3><p>Computed once per pair: <span class="mono">raw_token</span>, <span class="mono">normalized_token</span>, <span class="mono">syntax_body</span>, <span class="mono">behavior_cue_tfidf</span>, <span class="mono">behavior_cue_lsa</span>.</p></div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-step"><div class="step-num">Step 4 · Selection</div><h3>Capped batches</h3><p>Greedy deterministic quotas, per-batch reuse caps, registry dedup, independent verification &amp; release bundle.</p></div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-step"><div class="step-num">Step 5 · Label &amp; ML</div><h3>Annotate &amp; split</h3><p>Gemini <span class="mono">single_prompt</span> (94.2% acc.) + human QA review → leak-free contract-grouped ML dataset.</p></div>
+      </div>
+
+      <h2>2. Evolution &amp; key achievements</h2>
+      <div class="story-timeline">
+        <div class="timeline-item">
+          <div class="tl-head"><h3>v0 · Course baseline (annotations_2002)</h3><span class="badge pill-muted">59 T3-Eq (~3%)</span></div>
+          <p>Audited and corrected 1,945–2,002 historical pairs (765 of 1,946 pairs fixed on review). T3 Functionally Equivalent was scarce (~3%), making ML training impossible without targeted pairing.</p>
+        </div>
+        <div class="timeline-item">
+          <div class="tl-head"><h3>v1 · Unified pipeline &amp; coverage revision (integrated_v2, rev 1.0.0)</h3><span class="badge pill-accent">154,809 scored pairs</span></div>
+          <p>Unified Stage A generators with Stage B 5-channel frozen scoring, atomic registry, and <span class="mono">hybrid</span> quotas. Added a 60-pair hard-negative &amp; random-control pilot (274 / 333 / 333 / 30 / 30) and portable release bundles.</p>
+        </div>
+        <div class="timeline-item is-challenge">
+          <div class="tl-head"><h3>v2 · The T3 bottleneck (batch_t3_001)</h3><span class="badge pill-no">6% T3-Eq (33 / 523 T3)</span></div>
+          <p>Pushing Similar to 80% under <span class="mono">hybrid</span> still yielded only 6% T3 Equivalent. Masked-shape LSH picked pairs with identical structure but unrelated jobs (e.g. <span class="mono">setMarketingWallet</span> ↔ <span class="mono">setMaxTx</span>) and tiny 1–3 statement functions (518 of 1,000).</p>
+          ${storyDocs.batch_t3_001 ? `<div class="row" style="margin-top:8px">${docLink("batch_t3_001", "Read batch_t3_001 report")}</div>` : ""}
+        </div>
+        <div class="timeline-item is-win">
+          <div class="tl-head"><h3>v3 · Behaviour-aware pairing (integrated_v3, behavior-hybrid)</h3><span class="badge pill-ok">Cue ≥ 0.3: 14% → 47%</span></div>
+          <p>Added Stage A behaviour fingerprint ranking, <span class="mono">--min-statements 2</span>, SafeMath in T2 keys, and Stage B <span class="mono">behavior_cue_tfidf ≥ 0.3</span> + 15% intentional low-cue hard negatives. Same-name Similar pairs jumped <b>12% → 48%</b>.</p>
+          ${storyDocs.batch_t3_002 ? `<div class="row" style="margin-top:8px">${docLink("batch_t3_002", "Read batch_t3_002 report")}</div>` : ""}
+        </div>
+        <div class="timeline-item is-win">
+          <div class="tl-head"><h3>v4 · T3 subtype roles &amp; targeted recipes (integrated_v4, batch 1.1.0 &amp; 1.2.0)</h3><span class="badge pill-ok">28–33% T3-Eq achieved</span></div>
+          <p>Classified ${roleData ? fmt(roleData.pairs) : "85,870"} Similar pairs into explicit roles (<span class="mono">eq_local</span>, <span class="mono">eq_operator</span>, <span class="mono">eq_subtle</span>${eqPoolCount ? `: ${fmt(eqPoolCount)} candidates` : ""}; later refined with <span class="mono">eq_check</span>). <b>batch 1.1.0</b> (300 pairs) hit <b>33%</b> T3-Eq (98/300); <b>batch 1.2.0</b> (1,000 pairs) hit <b>28.0%</b> (263/938 T3, <span class="mono">eq_subtle</span> 41.2%). Proposals <span class="mono">batch_t3_003</span> &amp; <span class="mono">004</span> (2,000 each) scale toward ~8,000 pairs.</p>
+          ${(storyDocs.batch_1_2_0 || storyDocs.batch_t3_003) ? `<div class="row" style="margin-top:8px">${docLink("batch_1_2_0", "Batch 1.2.0 report")}${docLink("batch_t3_003", "T3 roles report")}</div>` : ""}
+        </div>
+      </div>
+      ${liveTable}
+
+      <h2>3. Challenges &amp; how we solved them</h2>
+      <div class="challenge-grid">
+        <div class="challenge-card">
+          <h3>Low T3-Equivalent yield (3–6%)</h3>
+          <div class="ch-problem"><b>Challenge:</b> Structural similarity alone (masked tokens / Indel) retrieves mostly T3 Related and Different-job pairs (~6% T3-Eq in batch_t3_001).</div>
+          <div class="ch-solution"><b>Solution:</b> Combined behaviour fingerprints, <span class="mono">behavior_cue_tfidf</span>, and AST statement/operator roles (<span class="mono">t3-roles</span>) to lift T3-Eq share to <b>28–33%</b>.</div>
+        </div>
+        <div class="challenge-card">
+          <h3>Masked-shape false positives</h3>
+          <div class="ch-problem"><b>Challenge:</b> Functions like <span class="mono">setMarketingWallet</span> and <span class="mono">setMaxTx</span> have identical masked skeletons, fooling pure shape metrics.</div>
+          <div class="ch-solution"><b>Solution:</b> Ranked LSH candidates by normalized name words, state writes, events, and calls—while keeping 15% low-cue pairs as intentional hard negatives.</div>
+        </div>
+        <div class="challenge-card">
+          <h3>One-liners vs. over-filtering</h3>
+          <div class="ch-problem"><b>Challenge:</b> 518/1,000 pairs in batch_t3_001 had 1–3 statements, but raising <span class="mono">--min-statements 4</span> dropped 39 of 59 known T3-Eq pairs.</div>
+          <div class="ch-solution"><b>Solution:</b> Validated against labelled equivalents and set default <span class="mono">--min-statements 2</span>, filtering empty/one-line trivialities without losing short swaps.</div>
+        </div>
+        <div class="challenge-card">
+          <h3>Fingerprint noise &amp; 2-hour runtime</h3>
+          <div class="ch-problem"><b>Challenge:</b> Auditing 20k real functions exposed ERC-20 <span class="mono">transfer()</span> misclassified as ETH sends (375/1,075 flags), local writes, and ~2 h LSH ranking time.</div>
+          <div class="ch-solution"><b>Solution:</b> Fixed call/write parsing (ETH flags 375→34, SafeMath noise 8.5%→1.7%) and added <span class="mono">BehaviorIndex</span> + 2,000 cap, cutting runtime from <b>~2 h to ~18 min</b>.</div>
+        </div>
+        <div class="challenge-card">
+          <h3>Ambiguous borders &amp; strictness</h3>
+          <div class="ch-problem"><b>Challenge:</b> Extra <span class="mono">if</span> guards, extra modifiers, and single-term edits (<span class="mono">+ PROVIDER_FEE</span>) caused most Gemini disagreements (35/55 in batch 1.2.0).</div>
+          <div class="ch-solution"><b>Solution:</b> Enforced a strict equivalence rule (extra condition/modifier = added functionality), added <span class="mono">eq_check</span> to filter them, and flagged ~60 borderline pairs for group review.</div>
+        </div>
+        <div class="challenge-card">
+          <h3>Reproducibility, leakage &amp; catalogue ceiling</h3>
+          <div class="ch-problem"><b>Challenge:</b> Re-fitting TF-IDF or splitting copied contracts across train/test breaks evaluation; original catalogue is nearing T3-Eq saturation.</div>
+          <div class="ch-solution"><b>Solution:</b> Frozen scoring vectors, atomic registry locks, Windows <span class="mono">msvcrt</span>/UTF-8 fixes, contract-grouped ML splits, and extending with <i>Smart Contract Fiesta</i>.</div>
+        </div>
+      </div>
+
+      <h2>4. Ideas &amp; next steps</h2>
+      <div class="grid g2">
+        <div class="card">
+          <h3>Dataset &amp; pairing</h3>
+          <ul class="list">
+            <li><div>Scale labelled corpus to <b>~8,000 pairs (~25% T3-Eq)</b> using the new 4,000-pair <span class="mono">roles-hybrid</span> batch (<span class="mono">batch_t3_006</span> / proposals).</div></li>
+            <li><div>Integrate <b>Smart Contract Fiesta</b> (post-2024 Solidity contracts) with strict deduplication to expand T3-Eq diversity.</div></li>
+            <li><div>Confirm open borderline rule (~60 extra-term pairs) across the team so train/test labels stay consistent.</div></li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>ML models &amp; gas estimation</h3>
+          <ul class="list">
+            <li><div>Fine-tune cross-encoder on our <b>Solidity-pretrained UniXcoder</b> (MLM loss 11.63 → 0.467 on 100k functions) to beat the Indel baseline (0.74 F1 / 0.51 T3 F1).</div></li>
+            <li><div>Benchmark two-stage retrieval (Bi-encoder → Cross-encoder) against <b>Poly-encoder</b> and <b>ColBERT</b> with hard negatives.</div></li>
+            <li><div>Evaluate <b>Asparagus / Gigahorse</b> on 20–30 known T3-Eq pairs and map abstract loop/storage costs to Ethereum Yellow Paper opcodes.</div></li>
+          </ul>
+        </div>
+      </div>
+
+      <details class="card" style="margin-top:16px">
+        <summary style="cursor:pointer;font-weight:700">Milestone 1 presentation structure &amp; notes</summary>
+        <div style="margin-top:10px" class="grid g2">
+          <div>
+            <h4 style="margin-top:0">Narrative flow</h4>
+            <ol style="margin:6px 0;padding-left:20px" class="small">
+              <li>Background &amp; problem statement</li>
+              <li>Baseline dataset &amp; strict relabelling QA</li>
+              <li>Dataset extension &amp; behaviour-aware pairing pipeline</li>
+              <li>Agentic labelling benchmark: single prompt vs agent vs team</li>
+              <li>ML roadmap &amp; closing (deeper ML metrics in backup slides)</li>
+            </ol>
+          </div>
+          <div>
+            <h4 style="margin-top:0">Presentation guidelines</h4>
+            <ul class="list small">
+              <li>Skip agenda/index slides — jump straight into motivation and story.</li>
+              <li>Avoid raw code on slides — use architecture flows, charts, and concrete numbers.</li>
+              <li>Explain <b>what</b> each stage does, <b>why</b> it was chosen, and <b>what challenges</b> shaped it.</li>
+            </ul>
+          </div>
+        </div>
+      </details>
+    `;
+  } else if (tab === "batches") {
+    const regBatches = p.batches.filter((b) => b.kind === "batch");
+    const proposals = p.batches.filter((b) => b.kind === "proposal" && !b.superseded);
+    const superseded = p.batches.filter((b) => b.superseded);
+    body = "";
+    if (regBatches.length) {
+      body += `<h2>Registered batches</h2><div class="grid g2">${regBatches.map(renderBatchCard).join("")}</div>`;
+    }
+    if (proposals.length) {
+      body += `<h2>Proposals (not yet in registry)</h2><div class="grid g2">${proposals.map(renderBatchCard).join("")}</div>`;
+    }
+    if (!regBatches.length && !proposals.length) {
+      body += '<div class="empty">No batches or proposals found under reports/. Generate them with <span class="mono">pairing/build_dataset.py</span>.</div>';
+    }
+    if (superseded.length) {
+      body += `<details style="margin-top:18px"><summary class="muted small" style="cursor:pointer">Superseded proposals (${superseded.length})</summary><div class="grid g2" style="margin-top:10px">${superseded.map(renderBatchCard).join("")}</div></details>`;
+    }
     if (p.registry) body += `<h2>Batch registry</h2><div class="card">${kv(p.registry.summary)}<a class="small" href="#/files/${p.registry.path}">open</a></div>`;
+  } else if (tab === "roles") {
+    const activeRoles = (p.t3_roles || []).filter((r) => !r.superseded);
+    const supersededRoles = (p.t3_roles || []).filter((r) => r.superseded);
+    const renderRoleCard = (entry) => {
+      const d = entry.data || {};
+      const roles = d.roles || {};
+      const byIndel = d.roles_by_indel || {};
+      const bands = ["0.65", "0.7", "0.75", "0.8", "0.85", "0.9", "0.95"].filter((b) => Object.values(byIndel).some((m) => m && m[b] != null));
+      const eqTotal = (roles.eq_operator || 0) + (roles.eq_local || 0) + (roles.eq_subtle || 0);
+      return `<div class="card" style="margin-bottom:16px">
+        <div class="row"><h3 style="margin:0">${esc(entry.pipeline)} / ${esc(entry.name)}</h3>${entry.superseded ? '<span class="badge pill-warn">superseded</span>' : '<span class="badge pill-ok">active</span>'}<span class="sp"></span><a class="small" href="#/files/${entry.path}">json</a></div>
+        <div class="grid g4" style="margin:12px 0">
+          <div class="stat"><div class="v" style="font-size:20px">${fmt(d.pairs)}</div><div class="l">Similar pairs classified</div></div>
+          <div class="stat"><div class="v" style="font-size:20px">${fmt(eqTotal)}</div><div class="l">Equivalence-role pool (eq_*)</div></div>
+          <div class="stat"><div class="v" style="font-size:20px">${fmt(d.same_name_pairs)}</div><div class="l">Same-name pairs</div></div>
+          <div class="stat"><div class="v" style="font-size:20px">${d.pairs ? pct(eqTotal / d.pairs, 1) : "–"}</div><div class="l">eq_* share of pool</div></div>
+        </div>
+        <h4 class="muted small" style="margin:8px 0 6px">Candidate pairs by T3 role</h4>
+        ${bars(roles, { order: ["eq_subtle", "eq_local", "eq_operator", "eq_check", "added_left", "added_right", "related", "different"], color: (k) => k.startsWith("eq_") ? "var(--green)" : k === "different" ? "var(--red)" : "var(--accent)" })}
+        ${bands.length ? `<h4 class="muted small" style="margin:16px 0 6px">Role counts by Indel band</h4>
+        <div class="tbl-wrap"><table><thead><tr><th>Role</th>${bands.map((b) => `<th class="num">${esc(b)}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>
+          ${Object.entries(byIndel).map(([role, counts]) => `<tr><td class="mono small">${esc(role)}</td>${bands.map((b) => `<td class="num">${fmt(counts[b] || 0)}</td>`).join("")}<td class="num"><b>${fmt(roles[role])}</b></td></tr>`).join("")}
+        </tbody></table></div>` : ""}
+      </div>`;
+    };
+    body = activeRoles.length || supersededRoles.length
+      ? `${activeRoles.map(renderRoleCard).join("")}${supersededRoles.length ? `<details style="margin-top:12px"><summary class="muted small" style="cursor:pointer">Superseded role summaries (${supersededRoles.length})</summary><div style="margin-top:10px">${supersededRoles.map(renderRoleCard).join("")}</div></details>` : ""}`
+      : '<div class="empty">No <span class="mono">t3_roles/summary.json</span> found under <span class="mono">reports/</span>.</div>';
   } else if (tab === "dash") {
     const d = p.dashboards.find((x) => x.name === q.d) || p.dashboards[0];
     body = d ? `<div class="row" style="margin-bottom:10px">${p.dashboards.map((x) => `<a class="btn" style="${x === d ? "border-color:var(--accent);color:var(--accent)" : ""}" href="#/pairing?tab=dash&d=${enc(x.name)}">${esc(x.name)}</a>`).join("")}<span class="sp"></span><a href="raw/${d.path}" target="_blank" class="small" rel="noopener">Open in a new tab</a></div><iframe class="dash" src="raw/${d.path}"></iframe>` : '<div class="empty">No dashboards rendered yet.</div>';
@@ -2573,9 +2873,9 @@ async function viewPairing(_, q) {
   } else if (tab === "policies") {
     body = `<ul class="list card">${p.policies.map((x) => `<li><a href="#/files/${x.path}">${esc(x.name)}</a><span class="muted small mono">${esc(x.path)}</span></li>`).join("")}</ul>`;
   }
-  $app.innerHTML = `<div class="page"><h1>Pairing pipeline</h1><p class="muted">From the function catalogue to candidate pairs, scored and sampled into Label Studio batches.</p>
+  $app.innerHTML = `<div class="page"><h1>Pairing pipeline</h1><p class="muted">From the function catalogue to candidate pairs, scored, role-classified, and sampled into Label Studio batches.</p>
     <div class="row" style="margin-top:10px">${docs.map((d) => `<a class="btn" href="#/docs/${d.path}">${esc(d.title)}</a>`).join("")}</div>
-    <div class="tabs">${[["batches", "Batches"], ["dash", "Score dashboards"], ["candidates", "Candidate statistics"], ["policies", "Sampling policies"]].map(([k, l]) => `<a href="#/pairing?tab=${k}" class="${tab === k ? "on" : ""}">${l}</a>`).join("")}</div>${body}</div>`;
+    <div class="tabs">${[["story", "Milestone 1 story"], ["batches", "Batches & proposals"], ["roles", "T3 roles"], ["dash", "Score dashboards"], ["candidates", "Candidate statistics"], ["policies", "Sampling policies"]].map(([k, l]) => `<a href="#/pairing?tab=${k}" class="${tab === k ? "on" : ""}">${l}</a>`).join("")}</div>${body}</div>`;
 }
 
 /* ---------- Course: shared ---------- */

@@ -152,7 +152,7 @@ When executing commands or modifying this repository, follow these proven instru
 > Do **NOT** run synchronous `python serve.py` directly in command runner tools that keep standard I/O pipes attached, as the Python process will wait indefinitely for input.
 > Instead, launch the process detached:
 > ```powershell
-> Start-Process python -ArgumentList "serve.py" -WorkingDirectory "C:\Users\Daniel C\Projects\TaskDashboard" -WindowStyle Hidden
+> Start-Process python -ArgumentList "serve.py" -WorkingDirectory "C:\Users\<your-user>\Projects\TaskDashboard" -WindowStyle Hidden
 > ```
 > To verify it is listening:
 > ```powershell

@@ -1,19 +1,27 @@
 # TaskDashboard
 
-A fast, local, offline website for your university courses and research projects. Each **module** displays a directory tailored to its type:
+![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(stdlib%20only)-2EA44F)
+![Local AI](https://img.shields.io/badge/Local%20AI-Ollama%20%2B%20RAG-1B365D)
+![Offline First](https://img.shields.io/badge/Mode-Offline--First-6B7280)
 
-- **course** (e.g. ML1): A study plan with topic progress, lecture slides, exercise sheets, solutions and past exams in an expandable, resizable PDF viewer, interactive term definitions, step-by-step practice with progressive hints, an offline **Local AI Course Tutor** (via Ollama), voice-to-text dictation, and Markdown notes synced directly with your Obsidian vault.
-- **project** (e.g. PITS): Documentation and meeting notes, labelled pair datasets (side-by-side diff, corrections, LLM labels), LLM labelling runs, pairing batches with score dashboards, and a live file browser.
+A fast, zero-dependency local web hub for technical courses and AI/software research projects. Each **module** renders a workspace tailored to its type:
 
-It lives outside the module folders and only reads them; notes and settings are saved safely to designated local locations.
+- **Course modules** (e.g. `ML1`): Study plan with topic progress, mock exam simulator, spaced repetition (SM-2), Pyodide in-browser Python runner, resizable PDF viewer with indexed search, interactive math glossary, an offline **Local AI Course Tutor** (via Ollama + PDF slide RAG), voice-to-text dictation (Web Speech / Whisper), and live Markdown notes synced directly with an Obsidian vault.
+- **Project modules** (e.g. `PITS`): Documentation & meeting notes browser, labelled pair dataset inspector (side-by-side diffs, corrections, LLM labels), LLM labelling experiment comparisons, pairing pipeline story & batch dashboards, and a live file explorer.
+
+It lives outside your module folders and treats them as read-only sources (saving notes and settings only to configured local paths).
+
+### Quick Start
 
 ```bash
+cp config.example.json config.json
 python3 serve.py
 ```
 
-Then open <http://127.0.0.1:8765>. The start page lists all modules; each has its own address (`/pits/`, `/ml1/`) with a fast header switcher. Built with Python 3.9+ standard library only — zero pip dependencies, zero npm packages, and zero build steps.
+Open <http://127.0.0.1:8765>. The start page lists all configured modules (`/pits/`, `/ml1/`, etc.) with a fast header switcher and interactive `#/settings` UI. Built with the **Python 3.9+ standard library only** — zero `pip` dependencies, zero `npm` packages, and zero build steps.
 
-> **AI Coding Agents:** Please read [`AGENTS.md`](./AGENTS.md) for architectural details, API endpoints, and operational instructions.
+> **Architecture & Dev Guide:** See [`AGENTS.md`](./AGENTS.md) and [`DESIGN.md`](./DESIGN.md) for API endpoints, data schemas, and operational notes.
 
 ---
 
@@ -84,9 +92,9 @@ cp config.example.json config.json
       "type": "course",
       "root": "~/Projects/ML1",
       "mounts": {
-        "materials": "G:/My Drive/05_Uni/ML1"
+        "materials": "~/Google Drive/Uni/Course1"
       },
-      "notes_dir": "G:/My Drive/04_Notes/obsidian/Obsidian-vault-1/ML1",
+      "notes_dir": "~/Google Drive/Obsidian/Vault/Course1",
       "description": "Machine Learning 1: slides, sheets, past exams and notes."
     }
   ]

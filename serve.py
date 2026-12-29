@@ -52,7 +52,7 @@ class Module:
 
     type "project": research project views (docs, pair datasets, experiments, pairing, files).
     type "course":  uni course views (topics from course.json, PDF materials, notes, files).
-    mounts: extra folders shown inside the module under a name, e.g. {"materials": "G:/My Drive/Uni/ML1"},
+    mounts: extra folders shown inside the module under a name, e.g. {"materials": "~/Google Drive/Uni/Course1"},
             so course PDFs can stay in a synced drive while notes live in the module root.
     """
 
@@ -364,10 +364,24 @@ def api_overview(q):
         stats["clone_types"] = count(rows, "clone_type")
     stats["corrections"] = sum(len(v) for v in corrections().values())
     stats["llm_runs"] = len(run_dirs())
+    ml_sum = ml_dataset_summary()
+    if ml_sum:
+        for k in ("total_labelled", "t3_relationships", "t3_equivalent_total", "batch_breakdown"):
+            if k in ml_sum:
+                stats[k] = ml_sum[k]
+        if "clone_types" in ml_sum:
+            stats["all_clone_types"] = ml_sum["clone_types"]
+        if "split" in ml_sum:
+            stats["ml_split"] = ml_sum["split"]
+    ml_res_dir = cur().repo / "docs" / "ml" / "results"
+    ml_results = ([{"path": rel(p), "title": md_title(p)}
+                   for p in sorted(ml_res_dir.glob("*.md"), reverse=True) if p.name != "README.md"]
+                  if ml_res_dir.exists() else [])
     return {"project": md_title(cur().repo / "README.md"), "intro": first_paragraph(cur().repo / "README.md"),
             "root": str(cur().root), "repo": "" if cur().repo == cur().root else rel(cur().repo), "areas": areas, "git": git, "stats": stats,
             "recent": [{"path": rel(p), "title": md_title(p), "mtime": p.stat().st_mtime} for p in recent],
-            "meetings": [{"path": rel(p), "title": md_title(p), "summary": first_paragraph(p)} for p in meetings]}
+            "meetings": [{"path": rel(p), "title": md_title(p), "summary": first_paragraph(p)} for p in meetings],
+            "ml_results": ml_results}
 
 
 def count(rows, key):
@@ -836,7 +850,19 @@ def api_runs(q):
                      "settings": j.get("settings")})
     exp = cur().repo / "docs" / "experiments"
     reports = [{"path": rel(p), "title": md_title(p)} for p in sorted(exp.glob("*.md"), reverse=True)] if exp.exists() else []
-    return {"runs": runs, "reports": reports}
+    ml_docs = []
+    ml_res_dir = cur().repo / "docs" / "ml" / "results"
+    if ml_res_dir.exists():
+        for p in sorted(ml_res_dir.glob("*.md"), reverse=True):
+            ml_docs.append({"path": rel(p), "title": md_title(p), "group": "results"})
+    for sub, grp in (("docs/ml.md", "overview"), ("docs/ml/ideas.md", "notes"),
+                     ("docs/ml/models_research.md", "notes"), ("ml/README.md", "code")):
+        p = cur().repo / sub
+        if p.exists():
+            ml_docs.append({"path": rel(p), "title": md_title(p), "group": grp})
+    ml_sum = ml_dataset_summary()
+    return {"runs": runs, "reports": reports, "ml_docs": ml_docs,
+            "ml_split": ml_sum.get("split"), "ml_total": ml_sum.get("total_labelled")}
 
 
 def api_run_pairs(q):
@@ -864,31 +890,170 @@ def api_run_pairs(q):
 
 def api_pairing(q):
     base = cur().repo / "reports"
-    out = {"registry": None, "batches": [], "dashboards": [], "policies": []}
-    for reg in base.glob("*/batch_registry.json"):
+    out = {"registry": None, "batches": [], "dashboards": [], "policies": [], "t3_roles": []}
+    for reg in sorted(base.glob("*/batch_registry.json")):
         try:
-            j = json.loads(reg.read_text())
+            j = json.loads(reg.read_text(encoding="utf-8"))
             out["registry"] = {"path": rel(reg), "summary": {k: (v if not isinstance(v, (list, dict)) else f"{len(v)} entries") for k, v in j.items()}}
         except Exception:
             pass
-    for b in sorted(base.glob("*/batches/*")):
-        if not b.is_dir():
-            continue
-        item = {"name": b.name, "path": rel(b), "files": sorted(c.name for c in b.iterdir())}
-        for k in ("selection_summary", "verification", "sampling_policy"):
-            f = b / f"{k}.json"
-            if f.exists():
-                try:
-                    item[k] = json.loads(f.read_text())
-                except Exception:
-                    pass
-        out["batches"].append(item)
+    for kind, pattern in (("batch", "*/batches/*"), ("proposal", "*/proposals/*")):
+        for b in sorted(base.glob(pattern)):
+            if not b.is_dir():
+                continue
+            item = {
+                "name": b.name,
+                "kind": kind,
+                "pipeline": b.parent.parent.name,
+                "superseded": ".superseded" in b.name,
+                "path": rel(b),
+                "files": sorted(c.name for c in b.iterdir()),
+            }
+            for k in ("selection_summary", "verification", "sampling_policy"):
+                f = b / f"{k}.json"
+                if f.exists():
+                    try:
+                        item[k] = json.loads(f.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+            out["batches"].append(item)
+    for f in sorted(base.glob("*/t3_roles*/summary.json")):
+        try:
+            out["t3_roles"].append({
+                "pipeline": f.parent.parent.name,
+                "name": f.parent.name,
+                "path": rel(f),
+                "superseded": "superseded" in f.parent.name,
+                "data": json.loads(f.read_text(encoding="utf-8")),
+            })
+        except Exception:
+            pass
     for d in sorted(base.glob("*/dashboards/*/index.html")):
         out["dashboards"].append({"name": d.parent.name, "path": rel(d)})
     for f in sorted(base.glob("*/policies/*.json")):
         out["policies"].append({"name": f.stem, "path": rel(f)})
     out["derived_stats"] = derived_stats()
+    out["ml_summary"] = ml_dataset_summary()
+    story_candidates = {
+        "design": "docs/pairing/design.md",
+        "history": "docs/pairing/research_history.md",
+        "workflow": "docs/pairing/workflow.md",
+        "batch_t3_001": "docs/experiments/2026-11-19_batch_t3_001_report.md",
+        "batch_t3_002": "docs/experiments/2026-11-19_batch_t3_002_report.md",
+        "batch_t3_003": "docs/experiments/2026-11-24_t3_equivalent_roles.md",
+        "batch_1_1_0": "docs/experiments/2026-11-25_batch_1.1.0_report.md",
+        "batch_1_2_0": "docs/experiments/2026-11-27_batch_1.2.0_report.md",
+        "behaviour_pilot": "docs/experiments/2026-11-20_behaviour_pilot.md",
+        "ml_results": "docs/ml/results/README.md",
+        "ml_dataset": "labelstudio/ml_dataset/README.md",
+    }
+    story_docs = {}
+    for k, sub in story_candidates.items():
+        p = cur().repo / sub
+        if p.exists():
+            story_docs[k] = rel(p)
+    meetings_dir = cur().repo / "docs" / "meetings"
+    if meetings_dir.exists():
+        weekly = sorted(meetings_dir.glob("*_weekly.md"), reverse=True)
+        if weekly:
+            story_docs["latest_weekly"] = rel(weekly[0])
+    out["story_docs"] = story_docs
     return out
+
+
+def ml_dataset_summary() -> dict:
+    """Aggregate labelled-pair counts, batch progression, and ML split metadata if present."""
+    repo = cur().repo
+    ml_dir = repo / "labelstudio" / "ml_dataset"
+    split_file = ml_dir / "split.json"
+    all_file = ml_dir / "all_labelled.json"
+    corr_dir = repo / "labelstudio" / "corrected"
+    fallback_2002 = repo / "labelstudio" / "data" / "annotations_2002.json"
+
+    watch_paths = [p for p in (split_file, all_file, fallback_2002) if p.exists()]
+    if not all_file.exists() and corr_dir.exists():
+        watch_paths.extend(sorted(corr_dir.glob("annotations_*.json")))
+    if not watch_paths:
+        return {}
+
+    def build():
+        out: dict = {}
+        if split_file.exists():
+            try:
+                out["split"] = json.loads(split_file.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+
+        rows_with_set: list[tuple[str, dict]] = []
+        if all_file.exists():
+            try:
+                for r in load_dataset(all_file):
+                    rows_with_set.append((str(r["_rec"].get("set") or "unknown"), r))
+            except Exception:
+                pass
+        else:
+            files = sorted(corr_dir.glob("annotations_*.json")) if corr_dir.exists() else []
+            if not files and fallback_2002.exists():
+                files = [fallback_2002]
+            seen_ids: set[str] = set()
+            # Load newer/specific batches before 2002 baseline if deduplicating
+            ordered = [f for f in files if "2002" not in f.name] + [f for f in files if "2002" in f.name]
+            for f in ordered:
+                try:
+                    for r in load_dataset(f):
+                        pid = r["pair_id"]
+                        if pid and pid in seen_ids:
+                            continue
+                        if pid:
+                            seen_ids.add(pid)
+                        rows_with_set.append((f.stem, r))
+                except Exception:
+                    pass
+
+        if not rows_with_set:
+            return out
+
+        rows = [r for _, r in rows_with_set]
+        t3_rows = [r for r in rows if r["clone_type"] == "T3"]
+        t3_eq_total = sum(1 for r in t3_rows if r["relationship"] == "Functionally Equivalent")
+
+        grouped: dict[str, list[dict]] = {}
+        for sname, r in rows_with_set:
+            grouped.setdefault(sname, []).append(r)
+
+        chrono = [
+            "annotations_2002",
+            "annotations_2002_corrected",
+            "annotations_1000_batch_t3_001",
+            "annotations_300_batch_1.1.0",
+            "annotations_1000_batch_1.2.0",
+        ]
+        order_keys = [k for k in chrono if k in grouped] + sorted(k for k in grouped if k not in chrono)
+        breakdown = []
+        for sname in order_keys:
+            items = grouped[sname]
+            n_total = len(items)
+            n_t3 = sum(1 for r in items if r["clone_type"] == "T3")
+            n_eq = sum(1 for r in items if r["clone_type"] == "T3" and r["relationship"] == "Functionally Equivalent")
+            breakdown.append({
+                "set": sname,
+                "total": n_total,
+                "t3": n_t3,
+                "t3_eq": n_eq,
+                "t3_eq_of_total": round(n_eq / n_total, 4) if n_total else 0.0,
+                "t3_eq_of_t3": round(n_eq / n_t3, 4) if n_t3 else 0.0,
+            })
+
+        out.update({
+            "total_labelled": len(rows),
+            "clone_types": count(rows, "clone_type"),
+            "t3_relationships": count(t3_rows, "relationship"),
+            "t3_equivalent_total": t3_eq_total,
+            "batch_breakdown": breakdown,
+        })
+        return out
+
+    return CACHE.get("ml_dataset_summary", watch_paths, build)
 
 
 def derived_stats() -> list[dict]:
@@ -1552,8 +1717,6 @@ def get_path_suggestions(home: Path) -> list[dict]:
         ("Google Drive (Home)", home / "Google Drive"),
         ("OneDrive", home / "OneDrive"),
         ("OneDrive - Documents", home / "OneDrive" / "Documents"),
-        ("Obsidian Vault", Path("G:/My Drive/04_Notes/obsidian/Obsidian-vault-1")),
-        ("ML1 Course Materials", Path("G:/My Drive/05_Uni/ML1")),
     ]
     for name, p in common_cloud:
         if p.exists() and p.is_dir():
